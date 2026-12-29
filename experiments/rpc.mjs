@@ -21,6 +21,85 @@ const STANDARD_ENVELOPE_KEYS = new Set([
   'parameters',
 ]);
 const MAX_RAW_RESPONSE_CHARS = 2000;
+const MAX_COMPACT_STRING_CHARS = 1024;
+const MAX_COMPACT_LOG_ENTRIES = 25;
+const MAX_COMPACT_LOG_CHARS = 8192;
+
+function summarizeValueForLog(value, depth = 0) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (value.length <= MAX_COMPACT_STRING_CHARS) return value;
+    return {
+      __truncated: true,
+      length: value.length,
+      utf8Bytes: Buffer.byteLength(value, 'utf8'),
+      preview: value.slice(0, 64),
+    };
+  }
+  if (typeof value !== 'object') return value;
+  if (depth > 6) return '[MaxDepth]';
+  if (Array.isArray(value)) {
+    if (value.length <= MAX_COMPACT_LOG_ENTRIES) {
+      return value.map((item) => summarizeValueForLog(item, depth + 1));
+    }
+    return [
+      ...value.slice(0, 5).map((item) => summarizeValueForLog(item, depth + 1)),
+      { __truncatedArray: true, totalLength: value.length },
+    ];
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = summarizeValueForLog(v, depth + 1);
+  }
+  return out;
+}
+
+function computeLogStats(logs) {
+  if (!Array.isArray(logs)) {
+    return {
+      count: 0,
+      truncatedCount: 0,
+      totalChars: 0,
+      totalUtf8Bytes: 0,
+      maxEntryChars: 0,
+      firstEntry: null,
+      lastEntry: null,
+    };
+  }
+  let truncatedCount = 0;
+  let totalChars = 0;
+  let totalUtf8Bytes = 0;
+  let maxEntryChars = 0;
+  const entrySummary = (entry) => {
+    if (!entry || typeof entry !== 'object') return null;
+    const truncated = entry.M != null;
+    const msg = truncated ? String(entry.M) : String(entry.m ?? '');
+    return {
+      level: entry._ ?? null,
+      truncated,
+      chars: msg.length,
+      utf8Bytes: Buffer.byteLength(msg, 'utf8'),
+      preview: msg.slice(0, 64),
+    };
+  };
+  for (const entry of logs) {
+    const truncated = entry && typeof entry === 'object' && entry.M != null;
+    if (truncated) truncatedCount++;
+    const msg = truncated ? String(entry.M) : String(entry?.m ?? '');
+    totalChars += msg.length;
+    totalUtf8Bytes += Buffer.byteLength(msg, 'utf8');
+    if (msg.length > maxEntryChars) maxEntryChars = msg.length;
+  }
+  return {
+    count: logs.length,
+    truncatedCount,
+    totalChars,
+    totalUtf8Bytes,
+    maxEntryChars,
+    firstEntry: logs.length > 0 ? entrySummary(logs[0]) : null,
+    lastEntry: logs.length > 0 ? entrySummary(logs[logs.length - 1]) : null,
+  };
+}
 
 async function getCredentials() {
   return resolveToken();
@@ -101,6 +180,8 @@ export async function requestProbe(
     runtime = 'sdk',
     moduleName = 'endpoints/capacityProbe',
     ctx = {},
+    customSource = null,
+    redactLargePayloads = false,
   } = {},
 ) {
   if (!['sdk', 'minimal'].includes(runtime)) throw new Error('Unknown probe runtime');
@@ -110,20 +191,30 @@ export async function requestProbe(
   if (ctx === null || typeof ctx !== 'object' || Array.isArray(ctx)) {
     throw new Error('Probe ctx must be a plain JSON object');
   }
+  if (customSource !== null && (typeof customSource !== 'string' || customSource.length === 0)) {
+    throw new Error('customSource must be a non-empty string when provided');
+  }
   const token = await getCredentials();
   const appId = token.split(':')[0];
+  const moduleSource = customSource !== null ? customSource : (runtime === 'minimal' ? minimalSource : source);
+  const effectiveRuntime = customSource !== null ? 'custom' : runtime;
+  const effectiveSha = customSource !== null
+    ? createHash('sha256').update(customSource).digest('hex')
+    : (runtime === 'minimal' ? minimalSha256 : runtimeSha256);
+  const sourceBytes = customSource !== null ? Buffer.byteLength(customSource, 'utf8') : undefined;
   const started = performance.now();
   let record;
   try {
+    const requestBody = JSON.stringify({
+      module: moduleName,
+      sources: { [moduleName]: moduleSource },
+      args: input,
+      ctx,
+    });
     const response = await fetch(`${apiBaseUrl()}/${appId}/manage/run`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        module: moduleName,
-        sources: { [moduleName]: runtime === 'minimal' ? minimalSource : source },
-        args: input,
-        ctx,
-      }),
+      body: requestBody,
       signal: AbortSignal.timeout(timeoutMs),
     });
     const { parsed: envelope, httpStatus, errorRecord } = await parseEnvelopeResponse(response);
@@ -132,18 +223,41 @@ export async function requestProbe(
     } else {
       const result = envelope.result;
       const ok = envelope.ok === true && !result?.result?.__error;
+      const rawLogs = result?.log ?? envelope.parameters?.log ?? [];
+      const rawValue = result?.result;
+      const logStats = redactLargePayloads ? computeLogStats(rawLogs) : undefined;
+      let rawValueJsonBytes;
+      if (redactLargePayloads && rawValue !== undefined) {
+        try {
+          rawValueJsonBytes = Buffer.byteLength(JSON.stringify(rawValue), 'utf8');
+        } catch {
+          rawValueJsonBytes = null;
+        }
+      }
+      const compactLogs = redactLargePayloads && (
+        !Array.isArray(rawLogs) ||
+        rawLogs.length > MAX_COMPACT_LOG_ENTRIES ||
+        (logStats?.totalChars ?? 0) > MAX_COMPACT_LOG_CHARS
+      )
+        ? []
+        : (redactLargePayloads ? summarizeValueForLog(rawLogs) : rawLogs);
+      const compactValue = redactLargePayloads ? summarizeValueForLog(rawValue) : rawValue;
+      const compactParameters = redactLargePayloads ? summarizeValueForLog(envelope.parameters ?? null) : (envelope.parameters ?? null);
       record = {
         ok,
         httpStatus,
         serverMs: Number.isFinite(result?.time ?? envelope.parameters?.time)
           ? (result?.time ?? envelope.parameters.time) * 1000 : null,
-        value: result?.result,
+        value: compactValue,
         error: envelope.description ?? envelope.error ?? result?.result?.message ?? (ok ? null : `HTTP ${httpStatus}`),
         errorType: envelope.error_type ?? null,
         errorCode: envelope.error_code ?? null,
-        parameters: envelope.parameters ?? null,
-        logs: result?.log ?? envelope.parameters?.log ?? [],
-        ...(!ok || hasUnexpectedEnvelopeKeys(envelope) ? { rawEnvelope: envelope } : {}),
+        parameters: compactParameters,
+        logs: compactLogs,
+        ...(redactLargePayloads ? { logStats, rawValueJsonBytes } : {}),
+        ...(!ok || hasUnexpectedEnvelopeKeys(envelope)
+          ? { rawEnvelope: redactLargePayloads ? summarizeValueForLog(envelope) : envelope }
+          : {}),
       };
     }
   } catch (error) {
@@ -154,9 +268,10 @@ export async function requestProbe(
     appId,
     cliVersion,
     module: moduleName,
-    runtime,
-    runtimeSha256: runtime === 'minimal' ? minimalSha256 : runtimeSha256,
-    input,
+    runtime: effectiveRuntime,
+    runtimeSha256: effectiveSha,
+    ...(sourceBytes !== undefined ? { sourceBytes } : {}),
+    input: redactLargePayloads ? summarizeValueForLog(input) : input,
     roundTripMs: performance.now() - started,
     ...record,
   };
@@ -167,7 +282,16 @@ export async function requestProbe(
     const seconds = Math.ceil(retryAfter) + 1;
     console.log(JSON.stringify({ waitingForRateLimitSeconds: seconds }));
     await delay(seconds * 1000);
-    return requestProbe(input, { timeoutMs, retryRateLimit, retries: retries - 1, runtime, moduleName, ctx });
+    return requestProbe(input, {
+      timeoutMs,
+      retryRateLimit,
+      retries: retries - 1,
+      runtime,
+      moduleName,
+      ctx,
+      customSource,
+      redactLargePayloads,
+    });
   }
   return safeRecord;
 }

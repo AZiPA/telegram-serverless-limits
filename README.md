@@ -42,12 +42,17 @@ Run `login` directly in an interactive terminal. Wrappers such as `rtk proxy` hi
 Follow the [reproduction instructions](reports/capacity.md#reproduce) or [buffer commands](reports/buffer-limit.md#reproduce), or run the v0.3.0 feature probes directly:
 
 ```bash
-npm run probe -- cache       # sdk/cache key/value (UTF-8 vs UTF-16), TTL, getMany payload, canary & bounded eviction
-npm run probe -- kv          # sdk/kv boundaries, entries page cap, storage quota & post-cleanup rate limits
-npm run probe -- tasks       # GET /manage/tasks, deploy-free tasks.enqueue validation & tasks/capacityProbe CPU/heap
+node experiments/buffer-limit.mjs discover  # ArrayBuffer edges/fill binary search + WebAssembly.Memory ceiling
+npm run probe -- sqlite      # read-only SQLite pre-probe accounting, SQLITE_MAX_VARIABLE_NUMBER, db.all() IPC & cell expr
+npm run probe -- storage     # read-only SQLite probes + single-cell stored BLOB/TEXT + SQLite storage quota & cleanup
+npm run probe -- parallel    # CPU parallel scaling (1..16) + lightweight noop /manage/run HTTP 429 rate-limit burst
+npm run probe -- cache       # sdk/cache boundaries, canary, unbiased LRU eviction, 2 MiB IPC check & op-limit
+npm run probe -- kv          # sdk/kv boundaries, entries page cap, 2 MiB IPC search, quota & multi-call rate limits
+npm run probe -- tasks       # GET /manage/tasks, deploy-free tasks.enqueue validation & tasks/capacityProbe CPU/heap/wall-clock
+npm run probe -- sandbox     # Wall-Clock Timer, /manage/run args/sources/return caps, console.log caps & outbound fetch limits
 npm run probe -- kv-cleanup  # recover and clean an interrupted KV probe recorded in reports/kv-state.json
 ```
 
-Use a disposable test bot for `storage` and `kv`: both fill their respective quotas before cleaning up. Optional safety ceilings for `cache` and `kv` can be tuned via `TGCLOUD_CACHE_MAX_MIB` (default `16`), `TGCLOUD_CACHE_MAX_SECONDS` (default `120`), `TGCLOUD_KV_MAX_MIB` (default `128`), and `TGCLOUD_KV_MAX_SECONDS` (default `600`).
+Use a disposable test bot for `storage` and `kv`: both fill their respective quotas before cleaning up. Optional safety ceilings and endpoints can be tuned via `TGCLOUD_CACHE_MAX_MIB` (default `128`), `TGCLOUD_CACHE_MAX_SECONDS` (default `240`), `TGCLOUD_KV_MAX_MIB` (default `128`), `TGCLOUD_KV_MAX_SECONDS` (default `600`), `TGCLOUD_KV_RL_MAX_CALLS` (default `2000`), `TGCLOUD_KV_RL_MAX_SECONDS` (default `15`), and `TGCLOUD_FETCH_BASE_URL` (optional HTTPS test server for `fetch` / `fetch-delay` probes).
 
 New results stay in ignored `reports/*.json` and `reports/*.jsonl` files. The published [October 9 snapshot](reports/2026-10-09/) stays unchanged. Run local checks with `npm test`.

@@ -3,6 +3,10 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { getInstalledCliVersion } from './cli-version.mjs';
 
+const KiB = 1024;
+const MiB = 1024 ** 2;
+const GiB = 1024 ** 3;
+
 function parseArgs(argv) {
   let reportsDir = path.resolve('reports');
   let outputPath = null;
@@ -68,7 +72,34 @@ function versionFromRecords(records, fallback = installedCliVersion) {
 }
 
 function formatMiB(bytes) {
-  return Number.isFinite(bytes) ? `${(bytes / 1048576).toFixed(1)} MiB` : 'N/A';
+  return Number.isFinite(bytes) ? `${(bytes / MiB).toFixed(1)} MiB` : 'N/A';
+}
+
+function formatBytesHuman(bytes) {
+  if (!Number.isFinite(bytes)) return 'N/A';
+  if (bytes >= GiB) {
+    if (bytes === 8 * GiB + 1) return '8 GiB + 1 B';
+    const gib = bytes / GiB;
+    return `${Number.isInteger(gib) ? gib.toFixed(1) : gib.toFixed(2)} GiB`;
+  }
+  if (bytes >= MiB) return `${(bytes / MiB).toFixed(1)} MiB`;
+  if (bytes >= KiB) return `${(bytes / KiB).toFixed(1)} KiB`;
+  return `${bytes.toLocaleString()} B`;
+}
+
+function dedupeProbeRecords(records) {
+  const seen = new Set();
+  const out = [];
+  for (const r of records) {
+    if (!r || typeof r !== 'object') continue;
+    const key = r.at
+      ? `${r.at}|${r.module ?? ''}|${JSON.stringify(r.input ?? null)}`
+      : null;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(r);
+  }
+  return out;
 }
 
 function formatNumber(value) {
@@ -79,14 +110,34 @@ function formatFixed(value, digits = 1) {
   return Number.isFinite(value) ? value.toFixed(digits) : 'N/A';
 }
 
+function median(values) {
+  const nums = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (nums.length === 0) return null;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 === 0 ? (nums[mid - 1] + nums[mid]) / 2 : nums[mid];
+}
+
 function formatErrorText(err, fallback = 'unknown') {
   if (err == null) return fallback;
   if (typeof err === 'string') return err || fallback;
   if (typeof err === 'object') {
-    if (typeof err.type === 'string' && err.type) return err.type;
-    if (typeof err.message === 'string' && err.message) return err.message;
-    if (typeof err.description === 'string' && err.description) return err.description;
-    if (typeof err.name === 'string' && err.name) return err.name;
+    const type = typeof err.type === 'string' && err.type ? err.type : null;
+    const rawDesc = typeof err.description === 'string' && err.description ? err.description : null;
+    const rawMsg = typeof err.message === 'string' && err.message ? err.message : null;
+    const name = typeof err.name === 'string' && err.name ? err.name : null;
+    const detail = rawDesc ?? rawMsg;
+    const timeSec = Number.isFinite(err.parameters?.time)
+      ? err.parameters.time
+      : (Number.isFinite(err.serverMs) ? err.serverMs / 1000 : null);
+    const timeSuffix = timeSec !== null ? ` (${timeSec.toFixed(3)} s)` : '';
+
+    let base = null;
+    if (type && detail && detail !== type) {
+      base = detail.includes(`[${type}]`) ? detail : `${type}: ${detail}`;
+    } else {
+      base = type ?? detail ?? name;
+    }
+    if (base) return `${base}${timeSuffix}`;
     try {
       return JSON.stringify(err);
     } catch {
@@ -123,15 +174,51 @@ function formatEncodingUnit(unit) {
   return 'inconclusive';
 }
 
+function formatOpLimitSummary(opLimits) {
+  if (!opLimits || typeof opLimits !== 'object') return null;
+  const parts = ['get', 'set'].map((op) => {
+    const r = opLimits[op];
+    if (!r || typeof r !== 'object') return `\`${op}\`: n/a`;
+    if (r.rateLimited) return `\`${op}\`: RATE_LIMITED after ${formatNumber(r.succeeded)} (retry_after=${r.retryAfter ?? 'unknown'}s)`;
+    if (r.limitExceeded) return `\`${op}\`: LIMIT_EXCEEDED after ${formatNumber(r.succeeded)} (\`${formatErrorText(r.error)}\`)`;
+    if (r.ok === false) return `\`${op}\`: failed after ${formatNumber(r.succeeded)} (\`${formatErrorText(r.error)}\`)`;
+    const note = r.stoppedByFrozenClock
+      ? 'frozen-clock safety cap'
+      : (r.stoppedByTimeBudget ? `${formatFixed((r.budgetMs ?? 1800) / 1000, 1)} s budget` : 'max ops reached');
+    return `\`${op}\`: ${formatNumber(r.succeeded)}/${formatNumber(r.attempted)} ok (${note})`;
+  });
+  return parts.join('; ');
+}
+
+function formatSizeBoundary(b, label = 'bytes') {
+  if (!b || typeof b !== 'object') return 'not measured';
+  if (b.limitConfirmed) {
+    const passText = Number.isFinite(b.largestPassingBytes) ? formatBytesHuman(b.largestPassingBytes) : '0 B';
+    const failText = Number.isFinite(b.smallestFailingBytes) ? formatBytesHuman(b.smallestFailingBytes) : 'N/A';
+    const reason = b.wallTimerExceeded
+      ? 'Wall timer exceeded'
+      : (b.error ? formatErrorText(b.error) : `HTTP ${b.failHttpStatus ?? 'error'}`);
+    return `**${passText}** pass / **${failText}** fail (\`${reason}\`)`;
+  }
+  if (Number.isFinite(b.largestPassingBytes)) {
+    return `≥ **${formatBytesHuman(b.largestPassingBytes)}** (no ${label} cap hit at tested maximum)`;
+  }
+  return 'N/A';
+}
+
 const liveProbes = await loadJsonl(path.join(reportsDir, 'probes.jsonl'));
 const cpuBoundary = await loadJson(path.join(reportsDir, 'cpu-boundary.json'));
 const parallelBatches = await loadJson(path.join(reportsDir, 'parallel.json'));
+const manageRateLimit = await loadJson(path.join(reportsDir, 'manage-ratelimit.json'));
 const storageState = await loadJson(path.join(reportsDir, 'storage-state.json'));
+const sqliteLimits = await loadJson(path.join(reportsDir, 'sqlite-limits.json'));
 const bufferBoundary = await loadJson(path.join(reportsDir, 'buffer-boundary.json'));
+const bufferLimits = await loadJson(path.join(reportsDir, 'buffer-limits.json'));
 const cacheLimits = await loadJson(path.join(reportsDir, 'cache-limits.json'));
 const kvLimits = await loadJson(path.join(reportsDir, 'kv-limits.json'));
 const kvState = await loadJson(path.join(reportsDir, 'kv-state.json'));
 const tasksLimits = await loadJson(path.join(reportsDir, 'tasks-limits.json'));
+const sandboxLimits = await loadJson(path.join(reportsDir, 'sandbox-limits.json'));
 
 const liveMetrics = [];
 const baselineFallbackMetrics = [];
@@ -167,55 +254,188 @@ const heapThresholdText = `${heapPassing} MiB pass / ${heapFailing} MiB fail`;
 const heapDelta = heapFailing - baselineSummary.heap.smallestFailedPayloadMiB;
 const heapDeltaText = heapDelta === 0 ? '0 MiB (identical to 128 MiB boundary)' : `${heapDelta > 0 ? '+' : ''}${heapDelta} MiB vs 128 MiB`;
 
-// --- 2. ArrayBuffer Limits ---
-let maxFillBytes = 0;
-let maxEdgeBytes = 0;
-let bufferSource = 'Oct 9 baseline (v0.2.0)';
-
-const binaryRecords = [
+// --- 2. Binary ArrayBuffer & WebAssembly.Memory Limits ---
+const chunkBufferRecords = liveProbes.filter(p => p.input?.kind === 'buffer' && (!p.module || p.module === 'endpoints/capacityProbe'));
+const binaryRecords = dedupeProbeRecords([
   ...liveProbes.filter(p => p.input?.kind === 'binary'),
   ...(Array.isArray(bufferBoundary) ? bufferBoundary : []),
-];
+]);
+const wasmRecords = liveProbes.filter(p => p.input?.kind === 'wasm-memory');
 
-if (binaryRecords.length > 0) {
-  for (const r of binaryRecords) {
-    const bytes = r.input?.bytes;
-    const touch = r.input?.touch;
-    if (r.ok && Number.isFinite(bytes)) {
-      if (touch === 'fill' && bytes > maxFillBytes) maxFillBytes = bytes;
-      if (touch === 'edges' && bytes > maxEdgeBytes) maxEdgeBytes = bytes;
-    }
+let chunkPassMiB = null;
+let chunkFailMiB = null;
+let chunkError = null;
+for (const r of chunkBufferRecords) {
+  const mib = r.input?.mib;
+  if (!Number.isFinite(mib)) continue;
+  if (r.ok) {
+    if (chunkPassMiB === null || mib > chunkPassMiB) chunkPassMiB = mib;
+  } else if (chunkFailMiB === null || mib < chunkFailMiB) {
+    chunkFailMiB = mib;
+    chunkError = r.error || chunkError;
   }
-  const v = versionFromRecords(binaryRecords);
-  bufferSource = `live (v${v})`;
-  liveMetrics.push(`buffers (v${v})`);
-} else {
-  baselineFallbackMetrics.push('buffers');
 }
 
-if (maxFillBytes === 0) maxFillBytes = baselineBuffer.largestFullyWrittenAndVerifiedBytes;
-if (maxEdgeBytes === 0) maxEdgeBytes = baselineBuffer.largestObservedAllocationBytes;
+const hasLiveBufferData = Boolean(
+  (bufferLimits && typeof bufferLimits === 'object') ||
+  binaryRecords.length > 0 ||
+  chunkBufferRecords.length > 0 ||
+  wasmRecords.length > 0,
+);
 
-const bufferThresholdText = `${(maxFillBytes / (1024 ** 3)).toFixed(1)} GiB fill / ${(maxEdgeBytes / (1024 ** 3)).toFixed(1)} GiB edge`;
-const bufferBehaviorText = 'Allocation vs CPU timer exceeded (inconsistent 8 GiB boundary)';
-const bufferComparisonText = 'Matches baseline: 6 GiB fill verified; 8 GiB alloc unstable; 8 GiB + 1B rejected';
+let bufferSource = 'Oct 9 baseline (v0.2.0)';
+let bufferThresholdText;
+let bufferBehaviorText;
+let bufferComparisonText;
+let bufferDetailSection;
 
-// --- 3. Synchronous CPU Execution Limit ---
+if (hasLiveBufferData) {
+  const v = bufferLimits?.cliVersion || versionFromRecords([...binaryRecords, ...chunkBufferRecords, ...wasmRecords]);
+  bufferSource = `live (v${v})`;
+  liveMetrics.push(`buffers (v${v})`);
+
+  if (bufferLimits && typeof bufferLimits === 'object') {
+    const fill = bufferLimits.arrayBuffer?.fill ?? {};
+    const edges = bufferLimits.arrayBuffer?.edges ?? {};
+    const wasm = bufferLimits.wasmMemory ?? {};
+    const fillPass = formatBytesHuman(fill.largestPassingBytes);
+    const fillFail = formatBytesHuman(fill.smallestFailingBytes);
+    const edgePass = formatBytesHuman(edges.largestPassingBytes);
+    const edgeFail = formatBytesHuman(edges.smallestFailingBytes);
+    const wasmText = wasm.available === false
+      ? 'Wasm unavailable'
+      : (wasm.limitConfirmed
+        ? `Wasm ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)}) pass / ${formatNumber(wasm.smallestFailingPages)} fail`
+        : `Wasm ≥ ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)})`);
+
+    bufferThresholdText = `${fillPass} fill / ${edgePass} edge pass (${fillFail} fail); ${wasmText}`;
+    const errText = formatErrorText(fill.error ?? edges.error ?? wasm.error, 'Memory limit exceeded');
+    bufferBehaviorText = `\`${errText}\``;
+    bufferComparisonText = 'Oct 9 baseline was 6.0 GiB fill / 8.0 GiB edge';
+
+    const lines = [
+      `- **Full Page Write Check (\`ArrayBuffer\` \`fill\`)**: Largest passing allocation **${fillPass}** (${formatNumber(fill.largestPassingBytes)} bytes); smallest failing **${fillFail}** (${formatNumber(fill.smallestFailingBytes)} bytes) — error: \`${formatErrorText(fill.error, 'none')}\`.`,
+      `- **Virtual Reservation Check (\`ArrayBuffer\` \`edges\`)**: Largest passing allocation **${edgePass}** (${formatNumber(edges.largestPassingBytes)} bytes); smallest failing **${edgeFail}** (${formatNumber(edges.smallestFailingBytes)} bytes) — error: \`${formatErrorText(edges.error, 'none')}\`.`,
+    ];
+    if (fill.chunked1MiB?.atLow || fill.minimalRuntime?.atLow) {
+      lines.push(
+        `- **Layout & SDK Overhead Cross-Check (\`fill\`)**: 1 MiB chunked at low=${fill.chunked1MiB?.atLow?.ok ? 'pass' : 'fail'}/high=${fill.chunked1MiB?.atHigh?.ok ? 'pass' : 'fail'}; minimal no-SDK runtime at low=${fill.minimalRuntime?.atLow?.ok ? 'pass' : 'fail'}/high=${fill.minimalRuntime?.atHigh?.ok ? 'pass' : 'fail'}.`,
+      );
+    }
+    if (chunkPassMiB !== null || chunkFailMiB !== null) {
+      lines.push(
+        `- **Chunked \`Uint8Array\` (` + '`kind: buffer`' + `)**: **${chunkPassMiB ?? 'N/A'} MiB** pass / **${chunkFailMiB ?? 'N/A'} MiB** fail (\`${chunkError ?? 'Terminated: Memory limit exceeded'}\`).`,
+      );
+    }
+    if (wasm && typeof wasm === 'object') {
+      lines.push(
+        `- **\`WebAssembly.Memory\` (64 KiB pages)**: ${wasm.available === false ? 'Unavailable in sandbox.' : `Largest passing **${formatNumber(wasm.largestPassingPages)} pages** (${formatBytesHuman(wasm.largestPassingBytes)}), smallest failing **${formatNumber(wasm.smallestFailingPages)} pages** (${formatBytesHuman(wasm.smallestFailingBytes)}) — error: \`${formatErrorText(wasm.error, 'none')}\`. Fill at max=${wasm.fillAtLow?.ok ? 'pass' : 'fail'}, \`grow()\` at max=${wasm.growAtLow?.ok ? 'pass' : 'fail'}/fail=${wasm.growAtHigh?.ok ? 'pass' : 'fail'}.`}`,
+      );
+    }
+    lines.push('- **Baseline Delta**: Oct 9 early-access baseline permitted 6.0 GiB fill / 8.0 GiB unstable edge allocation; external binary buffers now enforce the measured ceiling above.');
+    bufferDetailSection = lines.join('\n');
+  } else {
+    // Live binary/buffer records present without buffer-limits.json (never copy Oct 9 6–8 GiB baseline values!)
+    let maxFillBytes = 0;
+    let minFailedFillBytes = null;
+    let maxEdgeBytes = 0;
+    let minFailedEdgeBytes = null;
+    let minFailedAnyBytes = null;
+    let maxFailedAnyBytes = null;
+    let maxFailServerMs = null;
+    const binaryErrors = new Set();
+
+    for (const r of binaryRecords) {
+      const bytes = r.input?.bytes;
+      const touch = r.input?.touch;
+      if (!Number.isFinite(bytes)) continue;
+      if (r.ok) {
+        if (touch === 'fill' && bytes > maxFillBytes) maxFillBytes = bytes;
+        if (touch === 'edges' && bytes > maxEdgeBytes) maxEdgeBytes = bytes;
+      } else {
+        if (r.error) binaryErrors.add(r.error);
+        if (Number.isFinite(r.serverMs)) {
+          maxFailServerMs = maxFailServerMs === null ? r.serverMs : Math.max(maxFailServerMs, r.serverMs);
+        }
+        if (minFailedAnyBytes === null || bytes < minFailedAnyBytes) minFailedAnyBytes = bytes;
+        if (maxFailedAnyBytes === null || bytes > maxFailedAnyBytes) maxFailedAnyBytes = bytes;
+        if (touch === 'fill' && (minFailedFillBytes === null || bytes < minFailedFillBytes)) minFailedFillBytes = bytes;
+        if (touch === 'edges' && (minFailedEdgeBytes === null || bytes < minFailedEdgeBytes)) minFailedEdgeBytes = bytes;
+      }
+    }
+
+    const primaryErr = [...binaryErrors][0] ?? chunkError ?? 'Terminated: Memory limit exceeded';
+    if (maxFillBytes > 0 || maxEdgeBytes > 0) {
+      const fillLabel = maxFillBytes > 0 ? `${formatBytesHuman(maxFillBytes)} fill` : `0 fill (failed ≥ ${formatBytesHuman(minFailedFillBytes)})`;
+      const edgeLabel = maxEdgeBytes > 0 ? `${formatBytesHuman(maxEdgeBytes)} edge` : `0 edge (failed ≥ ${formatBytesHuman(minFailedEdgeBytes)})`;
+      bufferThresholdText = `${fillLabel} / ${edgeLabel}`;
+      bufferBehaviorText = `\`${primaryErr}\``;
+      bufferComparisonText = 'Oct 9 baseline was 6.0 GiB fill / 8.0 GiB edge';
+    } else if (chunkPassMiB !== null) {
+      const failedRange = minFailedAnyBytes !== null
+        ? `; tested ArrayBuffers (${formatBytesHuman(minFailedAnyBytes)}–${formatBytesHuman(maxFailedAnyBytes)}) all failed`
+        : '';
+      bufferThresholdText = `${chunkPassMiB} MiB pass / ${chunkFailMiB ?? 'N/A'} MiB fail (1 MiB Uint8Array chunks)${failedRange}`;
+      bufferBehaviorText = `\`${primaryErr}\`${maxFailServerMs !== null ? ` (< ${Math.ceil(maxFailServerMs)} ms)` : ''}`;
+      bufferComparisonText = 'Baseline was 6.0 GiB fill / 8.0 GiB edge — large ArrayBuffers now rejected immediately';
+    } else {
+      bufferThresholdText = `0 passing (all tested ≥ ${formatBytesHuman(minFailedAnyBytes)} failed)`;
+      bufferBehaviorText = `\`${primaryErr}\`${maxFailServerMs !== null ? ` (< ${Math.ceil(maxFailServerMs)} ms)` : ''}`;
+      bufferComparisonText = 'Baseline was 6.0 GiB fill / 8.0 GiB edge — run `node experiments/buffer-limit.mjs discover`';
+    }
+
+    const detailLines = [];
+    if (chunkPassMiB !== null || chunkFailMiB !== null) {
+      detailLines.push(
+        `- **Chunked \`Uint8Array\` Allocation (\`kind: buffer\`)**: Passed up to **${chunkPassMiB ?? 'N/A'} MiB** (${formatNumber(chunkPassMiB * MiB)} bytes) and failed at **${chunkFailMiB ?? 'N/A'} MiB** with \`${chunkError ?? 'Terminated: Memory limit exceeded'}\`.`,
+      );
+    }
+    if (binaryRecords.length > 0) {
+      if (maxFillBytes > 0 || maxEdgeBytes > 0) {
+        detailLines.push(
+          `- **Single \`ArrayBuffer\` Probes (\`kind: binary\`)**: Largest passing \`fill\`: **${maxFillBytes > 0 ? formatBytesHuman(maxFillBytes) : 'none'}**; largest passing \`edges\`: **${maxEdgeBytes > 0 ? formatBytesHuman(maxEdgeBytes) : 'none'}**; smallest rejected: **${formatBytesHuman(minFailedAnyBytes)}** (\`${primaryErr}\`).`,
+        );
+      } else {
+        detailLines.push(
+          `- **Large \`ArrayBuffer\` Probes (\`kind: binary\`)**: **0/${binaryRecords.length} passed** — every tested size from **${formatBytesHuman(minFailedAnyBytes)}** to **${formatBytesHuman(maxFailedAnyBytes)}** failed immediately${maxFailServerMs !== null ? ` (in ≤ ${formatFixed(maxFailServerMs, 1)} ms server time)` : ''} with \`${primaryErr}\`.`,
+        );
+      }
+    }
+    detailLines.push(
+      '- **Baseline Comparison**: October 9, 2026 baseline allowed 6.0 GiB full writes and unstable 8.0 GiB reservations. Live results confirm external `ArrayBuffer` allocations no longer bypass the ~128 MiB isolate memory boundary (run `node experiments/buffer-limit.mjs discover` for 64 KiB-granular `ArrayBuffer` + `WebAssembly.Memory` ceilings).',
+    );
+    bufferDetailSection = detailLines.join('\n');
+  }
+} else {
+  baselineFallbackMetrics.push('buffers');
+  const maxFillBytes = baselineBuffer.largestFullyWrittenAndVerifiedBytes;
+  const maxEdgeBytes = baselineBuffer.largestObservedAllocationBytes;
+  bufferThresholdText = `${(maxFillBytes / GiB).toFixed(1)} GiB fill / ${(maxEdgeBytes / GiB).toFixed(1)} GiB edge`;
+  bufferBehaviorText = 'Allocation vs CPU timer exceeded (inconsistent 8 GiB boundary)';
+  bufferComparisonText = 'Matches baseline: 6 GiB fill verified; 8 GiB alloc unstable; 8 GiB + 1B rejected';
+  bufferDetailSection = [
+    `- **Full Page Write Check (\`fill\`)**: Up to **${(maxFillBytes / GiB).toFixed(1)} GiB** (${maxFillBytes.toLocaleString()} bytes) was allocated, filled via 16 MiB slices, and verified at every 4 KiB memory page and terminal byte without corruption.`,
+    `- **Virtual Allocation vs Physical RSS (\`edges\`)**: Single buffers of **${(maxEdgeBytes / GiB).toFixed(1)} GiB** (${maxEdgeBytes.toLocaleString()} bytes) allocate successfully in isolated trials, but exhibit non-deterministic memory rejections across identical invocations.`,
+    '- **Hard Rejection Ceiling**: Allocating **8 GiB + 1 byte** (8,589,934,593 bytes) fails 100% of the time across single and chunked views with `Terminated: Memory limit exceeded`. Full writes of 8 GiB trigger `Terminated: CPU timer exceeded` before completing page checks.',
+  ].join('\n');
+}
+
+// --- 3. Synchronous CPU Execution & Wall-Clock Timer ---
 let cpuTimeoutNum = null;
 let cpuError = baselineSummary.cpu.error;
 let cpuSource = 'Oct 9 baseline (v0.2.0)';
+let hasLiveCpu = false;
 
-const cpuProbeRecords = [
+const cpuProbeRecords = dedupeProbeRecords([
   ...liveProbes.filter(p => p.input?.kind === 'cpu' && (!p.module || p.module === 'endpoints/capacityProbe')),
   ...(Array.isArray(cpuBoundary) ? cpuBoundary : []),
-];
-const cpuTimeouts = cpuProbeRecords
-  .filter(p => !p.ok && /CPU timer exceeded/i.test(p.error || ''))
-  .map(p => p.serverMs)
-  .filter(Number.isFinite);
+]);
+const cpuTimeoutRecords = cpuProbeRecords.filter(p => !p.ok && /CPU timer exceeded/i.test(p.error || '') && Number.isFinite(p.serverMs));
 
-if (cpuTimeouts.length > 0) {
-  cpuTimeoutNum = cpuTimeouts.reduce((a, b) => a + b, 0) / cpuTimeouts.length;
+if (cpuTimeoutRecords.length > 0) {
+  hasLiveCpu = true;
+  cpuTimeoutNum = cpuTimeoutRecords.reduce((sum, r) => sum + r.serverMs, 0) / cpuTimeoutRecords.length;
+  cpuError = cpuTimeoutRecords[0].error || cpuError;
   const v = versionFromRecords(cpuProbeRecords);
   cpuSource = `live (v${v})`;
   liveMetrics.push(`cpu (v${v})`);
@@ -225,26 +445,111 @@ if (cpuTimeouts.length > 0) {
 }
 
 const cpuTimeoutMs = formatFixed(cpuTimeoutNum, 1);
-const cpuThresholdText = `~${cpuTimeoutMs} ms (~3.0 s)`;
+const cpuTimeoutSec = formatFixed(cpuTimeoutNum / 1000, 1);
+const cpuThresholdText = `~${cpuTimeoutMs} ms (~${cpuTimeoutSec} s)`;
 const cpuBehaviorText = `\`${cpuError}\``;
-const cpuComparisonText = `Baseline ~3,002.8–3,016.5 ms (Δ ${formatFixed(cpuTimeoutNum - 3005.6, 1)} ms)`;
+const cpuDelta = cpuTimeoutNum - baselineSummary.cpu.medianTerminationMs;
+const cpuComparisonText = `Baseline ~3,002.8–3,016.5 ms (Δ ${cpuDelta > 0 ? '+' : ''}${formatFixed(cpuDelta, 1)} ms)`;
 
-// --- 4. SQLite Storage Quota ---
+let cpuThroughputLine;
+if (hasLiveCpu) {
+  const passingCpu = cpuProbeRecords.filter(
+    p => p.ok && Number.isFinite(p.input?.iterations) && Number.isFinite(p.serverMs) && p.serverMs > 0,
+  );
+  const boundaryPassing = passingCpu.filter(p => p.input?.phase === 'boundary');
+  const pool = boundaryPassing.length > 0 ? boundaryPassing : passingCpu;
+  if (pool.length > 0) {
+    const maxIters = Math.max(...pool.map(p => p.input.iterations));
+    const atMax = pool.filter(p => p.input.iterations === maxIters);
+    const medMs = median(atMax.map(p => p.serverMs));
+    const millionItersPerSec = (maxIters / medMs) / 1000;
+    const msPerBillion = Math.round((1_000_000_000 / maxIters) * medMs);
+    cpuThroughputLine = `- **Throughput (live)**: Largest passing run executed **${formatNumber(maxIters)}** \`xorshift32\` iterations in **${formatFixed(medMs, 1)} ms** server time (~${formatFixed(millionItersPerSec, 1)}M iters/s; extrapolated ~${formatNumber(msPerBillion)} ms per 1B iterations).`;
+  } else {
+    cpuThroughputLine = '- **Throughput (live)**: No passing CPU probe runs recorded in this run.';
+  }
+} else {
+  cpuThroughputLine = `- **Throughput (baseline)**: 1 billion \`xorshift32\` iterations execute in approximately ~${formatNumber(Math.round(baselineSummary.cpu.billionIterationsMedianMs))} ms server time.`;
+}
+
+// Wall-Clock Timer synthesis (explicit sandbox probe, tasks probe, or incidental live observations)
+const incidentalWallProbes = liveProbes.filter(
+  p => !p.ok && /Wall timer exceeded/i.test(p.error || '') && Number.isFinite(p.serverMs),
+);
+let wallThresholdText = 'Not measured explicitly';
+let wallBehaviorText = 'Run `npm run probe -- sandbox` (and `tasks`) to measure';
+let wallComparisonText = 'Not measured in Oct 9 baseline';
+let wallSource = 'not measured';
+let wallDetailLine = '- **Wall-Clock Timer**: Not measured explicitly in this run (execute `npm run probe -- sandbox` for async I/O & zero-CPU wall-clock verification).';
+
+if (sandboxLimits?.wallClock && typeof sandboxLimits.wallClock === 'object') {
+  const wc = sandboxLimits.wallClock;
+  const v = sandboxLimits.cliVersion || installedCliVersion;
+  wallSource = `live (v${v})`;
+  if (wc.limitConfirmed && Number.isFinite(wc.terminationMs)) {
+    wallThresholdText = `~${formatFixed(wc.terminationMs, 1)} ms (~${formatFixed(wc.terminationMs / 1000, 1)} s)`;
+    wallBehaviorText = '`Terminated: Wall timer exceeded`';
+  } else {
+    wallThresholdText = Number.isFinite(wc.largestPassingServerMs)
+      ? `> ${formatFixed(wc.largestPassingServerMs, 1)} ms (lower bound)`
+      : 'Inconclusive';
+    wallBehaviorText = wc.sdkIo?.ceilingCheck?.error ? `\`${formatErrorText(wc.sdkIo.ceilingCheck.error)}\`` : 'No wall-timer termination observed';
+  }
+  const fd = wc.fetchDelay;
+  const clockNote = wc.sdkIo?.passCheck?.clockFrozenAcrossAwait
+    ? 'Date.now() frozen across await'
+    : (wc.sdkIo?.passCheck?.clockAdvanced ? 'Date.now() advances across await' : 'clock advancement unknown');
+  wallComparisonText = `SDK I/O (${wc.sdkIo?.op ?? 'cache-get'}): ${clockNote}` +
+    (fd?.host ? `; fetch-delay (${fd.host}): ${fd.wallLimitConfirmed ? `~${formatFixed(fd.terminationMs, 1)} ms` : 'no termination'}` : '');
+  wallDetailLine = `- **Wall-Clock Timer (explicit async I/O probe)**: ` +
+    `Endpoints \`sdk-io\` (\`${wc.sdkIo?.op ?? 'cache-get'}\`) ` +
+    `pass check=${wc.sdkIo?.passCheck?.ok ? `${formatFixed(wc.sdkIo.passCheck.serverMs, 1)} ms (${formatNumber(wc.sdkIo.passCheck.calls)} calls)` : `failed (${formatErrorText(wc.sdkIo?.passCheck?.error)})`}, ` +
+    `ceiling=${wc.sdkIo?.ceilingCheck?.wallTimerExceeded ? `\`Terminated: Wall timer exceeded\` at **~${formatFixed(wc.sdkIo.ceilingCheck.serverMs, 1)} ms**` : (wc.sdkIo?.ceilingCheck?.ok ? `passed at ${formatFixed(wc.sdkIo.ceilingCheck.serverMs, 1)} ms` : `failed (${formatErrorText(wc.sdkIo?.ceilingCheck?.error)})`)} ` +
+    `(${clockNote}).` +
+    (fd?.host
+      ? ` Zero-CPU \`fetch-delay\` (\`${fd.host}\`): 2 s=${fd.pass2s?.ok ? `pass (${formatFixed(fd.pass2s.serverMs, 1)} ms)` : `fail (${formatErrorText(fd.pass2s?.error)})`}, 5 s=${fd.ceiling5s?.wallTimerExceeded ? `\`Terminated: Wall timer exceeded\` at **~${formatFixed(fd.ceiling5s.serverMs, 1)} ms**` : (fd.ceiling5s ? `status=${fd.ceiling5s.status ?? 'err'} (${formatErrorText(fd.ceiling5s.error, 'ok')})` : 'not run')}.`
+      : '');
+} else if (incidentalWallProbes.length > 0) {
+  const medWall = median(incidentalWallProbes.map(p => p.serverMs));
+  const v = versionFromRecords(incidentalWallProbes);
+  wallThresholdText = `~${formatFixed(medWall, 1)} ms (~${formatFixed(medWall / 1000, 1)} s)`;
+  wallBehaviorText = '`Terminated: Wall timer exceeded`';
+  wallComparisonText = `Observed across ${incidentalWallProbes.length} stalled IPC probes; run \`sandbox\` for dedicated async test`;
+  wallSource = `observed (v${v})`;
+  wallDetailLine = `- **Wall-Clock Timer (observed via stalled IPC probes)**: **${incidentalWallProbes.length}** invocations terminated with \`Terminated: Wall timer exceeded\` at median **~${formatFixed(medWall, 1)} ms (~${formatFixed(medWall / 1000, 1)} s)** (run \`npm run probe -- sandbox\` for an explicit async I/O verification).`;
+}
+
+// --- 4. SQLite Storage Quota & Undocumented SQLite Boundaries ---
 let storageBytes = null;
 let storageMiB = null;
 let storageError = baselineSummary.database.errors[0];
 let storageSource = 'Oct 9 baseline (v0.2.0)';
+let hasLiveStorage = false;
 
 if (storageState && Number.isFinite(storageState.maximumPayloadBytes) && storageState.maximumPayloadBytes > 0) {
+  hasLiveStorage = true;
   storageBytes = storageState.maximumPayloadBytes;
-  storageMiB = (storageBytes / 1048576).toFixed(1);
+  storageMiB = (storageBytes / MiB).toFixed(1);
   if (storageState.firstFailure?.error) storageError = storageState.firstFailure.error;
   const v = storageState.cliVersion || installedCliVersion;
   storageSource = `live (v${v})`;
   liveMetrics.push(`storage (v${v})`);
+} else if (sqliteLimits && typeof sqliteLimits === 'object') {
+  const v = sqliteLimits.cliVersion || installedCliVersion;
+  storageBytes = sqliteLimits.quota?.maximumPayloadBytes ?? baselineSummary.database.largestVerifiedBlobPayloadBytes;
+  storageMiB = (storageBytes / MiB).toFixed(1);
+  if (sqliteLimits.quota?.maximumPayloadBytes) {
+    hasLiveStorage = true;
+    storageSource = `live (v${v})`;
+    liveMetrics.push(`storage (v${v})`);
+  } else {
+    storageSource = `Oct 9 baseline (v0.2.0) + live sqlite (v${v})`;
+    liveMetrics.push(`sqlite (v${v})`);
+    baselineFallbackMetrics.push('storage');
+  }
 } else {
   storageBytes = baselineSummary.database.largestVerifiedBlobPayloadBytes;
-  storageMiB = (storageBytes / 1048576).toFixed(1);
+  storageMiB = (storageBytes / MiB).toFixed(1);
   baselineFallbackMetrics.push('storage');
 }
 
@@ -252,30 +557,224 @@ const storageThresholdText = `${formatNumber(storageBytes)} bytes (${storageMiB}
 const storageBehaviorText = `\`${storageError}\``;
 const storageComparisonText = 'Baseline 520,093,696 bytes (~496.0 MiB, 64 KiB BLOBs)';
 
-// --- 5. Concurrency & Throughput ---
+const preExistingDb = storageState?.preExistingDb ?? sqliteLimits?.accounting ?? null;
+const sqliteExtraLines = [];
+if (preExistingDb && typeof preExistingDb === 'object') {
+  if (preExistingDb.ok === false) {
+    sqliteExtraLines.push(`- **Pre-Existing DB Accounting**: Failed (\`${formatErrorText(preExistingDb.error)}\`).`);
+  } else {
+    const approxBytes = preExistingDb.totalApproxDataBytes ?? 0;
+    const negligibleNote = approxBytes < MiB
+      ? `negligible (< 1 MiB — confirms ~${Math.round((storageBytes + approxBytes) / MiB)} MiB total quota, consistent with a 128 MiB SQLite cap)`
+      : `non-trivial (${formatBytesHuman(approxBytes)} existing user data)`;
+    sqliteExtraLines.push(
+      `- **Pre-Existing Non-Probe DB Accounting**: **${preExistingDb.tableCount ?? 0} tables**, **${preExistingDb.indexCount ?? 0} indexes**, **${formatNumber(preExistingDb.totalRows ?? 0)} rows**, ~**${formatBytesHuman(approxBytes)}** (${formatNumber(approxBytes)} bytes; ${preExistingDb.allExact ? 'exact' : 'partially estimated'}) — ${negligibleNote}.`,
+    );
+  }
+}
+if (sqliteLimits && typeof sqliteLimits === 'object') {
+  const vars = sqliteLimits.variables;
+  if (vars) {
+    sqliteExtraLines.push(
+      `- **\`SQLITE_MAX_VARIABLE_NUMBER\`**: ${vars.limitConfirmed ? `**${formatNumber(vars.largestPassingCount)}** bind params pass / **${formatNumber(vars.smallestFailingCount)}** fail (\`${formatErrorText(vars.error)}\`)` : `≥ **${formatNumber(vars.largestPassingCount)}** bind params (no error at max tested)`}.`,
+    );
+  }
+  const ab = sqliteLimits.allBytes;
+  if (ab) {
+    const textNote = ab.textCheck
+      ? ` TEXT cross-check: ${ab.textCheck.atRows} rows=${ab.textCheck.passOk ? 'pass' : 'fail'}, ${ab.textCheck.atFailRows} rows=${ab.textCheck.failOk ? 'pass' : `fail (${formatErrorText(ab.textCheck.failError)})`}.`
+      : '';
+    sqliteExtraLines.push(
+      `- **\`db.all()\` Max Payload IPC**: ${ab.limitConfirmed ? `**${formatNumber(ab.largestPassingRows)} rows** (${formatBytesHuman(ab.largestPassingBytes)}, ${formatNumber(ab.largestPassingBytes)} bytes) pass / **${formatNumber(ab.smallestFailingRows)} rows** (~${formatBytesHuman(ab.smallestFailingApproxBytes)}) fail — \`${formatErrorText(ab.error)}\`.` : `≥ **${formatNumber(ab.largestPassingRows)} rows** (${formatBytesHuman(ab.largestPassingBytes)}) passed.`}${textNote}`,
+    );
+  }
+  const ar = sqliteLimits.allRows;
+  if (ar) {
+    sqliteExtraLines.push(
+      `- **\`db.all()\` Max Row Count**: ${ar.limitConfirmed ? `**${formatNumber(ar.largestPassingRows)}** rows pass / **${formatNumber(ar.smallestFailingRows)}** fail (\`${formatErrorText(ar.error)}\`).` : `≥ **${formatNumber(ar.largestPassingRows)}** rows passed.`}`,
+    );
+  }
+  const ce = sqliteLimits.cellSizeExpr;
+  if (ce) {
+    sqliteExtraLines.push(
+      `- **Max Single SQLite Cell (in-memory expression)**: BLOB ${formatSizeBoundary(ce.blob, 'BLOB')}; TEXT ${formatSizeBoundary(ce.text, 'TEXT')}.`,
+    );
+  }
+  const ct = sqliteLimits.cellSizeTable;
+  if (ct) {
+    sqliteExtraLines.push(
+      `- **Max Single SQLite Cell (stored in table)**: BLOB ${formatSizeBoundary(ct.blob, 'BLOB')}; TEXT ${formatSizeBoundary(ct.text, 'TEXT')}.`,
+    );
+  }
+}
+
+// --- 5. Concurrency & Management API Rate Limits ---
 let concurrency8Scale = '7.96×';
-const concurrencyCeilingText = '8 concurrent jobs';
+let concurrencyCeilingText = '8 concurrent jobs';
 let concurrencyBehaviorText = 'Linear scaling up to 8×; HTTP 429 RATE_LIMITED at 16 calls';
-const concurrencyComparisonText = '8× parallel throughput confirmed (~401 ms); 16 calls rate-limited (retry_after: 7)';
+let concurrencyComparisonText = '8× parallel throughput confirmed (~401 ms); 16 calls rate-limited (retry_after: 7)';
 let concurrencySource = 'Oct 9 baseline (v0.2.0)';
+let concurrencyDetailSection = [
+  '- **Parallel Scaling (baseline)**: Concurrent requests demonstrate near-linear horizontal scaling across 1, 2, 4, and 8 simultaneous workers (throughput scaling: **7.96×** at 8 workers, median ~401.0 ms).',
+  '- **Rate Limit Boundary (baseline)**: Submitting 16 concurrent requests tripped the Management API rate limiter (`11/16` HTTP 429), returning:',
+  '  ```json',
+  '  { "ok": false, "error_type": "RATE_LIMITED", "parameters": { "retry_after": 7 } }',
+  '  ```',
+  '- **Operational Takeaway**: The 16-call limit reflects management endpoint throttling (`/manage/run`), not the underlying serverless execution concurrency capacity for production webhooks/handlers.',
+].join('\n');
 
-if (Array.isArray(parallelBatches) && parallelBatches.length > 0) {
-  const batch1 = parallelBatches.find(b => b?.concurrency === 1);
-  const batch8 = parallelBatches.find(b => b?.concurrency === 8);
-  const batch16 = parallelBatches.find(b => b?.concurrency === 16);
-
-  if (batch1 && batch8 && Number.isFinite(batch1.wallMs) && Number.isFinite(batch8.wallMs) && batch8.wallMs > 0) {
-    const scale = ((batch1.wallMs / batch8.wallMs) * 8).toFixed(2);
-    concurrency8Scale = `${scale}×`;
-  }
-  if (batch16 && Array.isArray(batch16.results)) {
-    const rateLimited = batch16.results.filter(r => r?.httpStatus === 429).length;
-    concurrencyBehaviorText = `Linear scaling (${concurrency8Scale} at 8×); ${rateLimited}/16 calls hit HTTP 429`;
-  }
-  const parallelResults = parallelBatches.flatMap(b => (Array.isArray(b?.results) ? b.results : []));
-  const v = versionFromRecords(parallelResults);
+const hasLiveParallel = (Array.isArray(parallelBatches) && parallelBatches.length > 0) || Boolean(manageRateLimit);
+if (hasLiveParallel) {
+  const parallelResults = Array.isArray(parallelBatches)
+    ? parallelBatches.flatMap(b => (Array.isArray(b?.results) ? b.results : []))
+    : [];
+  const v = manageRateLimit?.cliVersion || versionFromRecords(parallelResults);
   concurrencySource = `live (v${v})`;
   liveMetrics.push(`parallel (v${v})`);
+
+  const levelsMap = new Map();
+  for (const batch of Array.isArray(parallelBatches) ? parallelBatches : []) {
+    if (!Number.isFinite(batch?.concurrency)) continue;
+    const list = levelsMap.get(batch.concurrency) ?? [];
+    list.push(batch);
+    levelsMap.set(batch.concurrency, list);
+  }
+
+  const sortedLevels = [...levelsMap.keys()].sort((a, b) => a - b);
+  const levelSummaries = [];
+  let c1MedianWall = null;
+
+  for (const c of sortedLevels) {
+    const batchesForC = levelsMap.get(c);
+    const cleanBatches = batchesForC.filter(b => Array.isArray(b.results) && b.results.every(r => r?.ok));
+    const wallPool = (cleanBatches.length > 0 ? cleanBatches : batchesForC).map(b => b.wallMs).filter(Number.isFinite);
+    const medWall = median(wallPool);
+    if (c === 1) c1MedianWall = medWall;
+
+    const allRes = batchesForC.flatMap(b => (Array.isArray(b.results) ? b.results : []));
+    const rlRes = allRes.filter(r => r?.httpStatus === 429 || r?.errorType === 'RATE_LIMITED');
+    const non429Res = allRes.filter(r => r && !r.ok && r.httpStatus !== 429 && r.errorType !== 'RATE_LIMITED');
+    const retryAfters = [...new Set(
+      rlRes.map(r => r.parameters?.retry_after).filter(x => x !== null && x !== undefined),
+    )];
+    const scaling = (c1MedianWall && medWall && medWall > 0) ? ((c1MedianWall / medWall) * c) : null;
+    levelSummaries.push({
+      concurrency: c,
+      trials: batchesForC.length,
+      cleanTrials: cleanBatches.length,
+      totalCalls: allRes.length,
+      okCalls: allRes.filter(r => r?.ok).length,
+      medianWallMs: medWall,
+      scaling,
+      http429Count: rlRes.length,
+      retryAfters,
+      non429Failures: non429Res,
+    });
+  }
+
+  const cleanLevels = levelSummaries.filter(s => s.cleanTrials > 0 && s.http429Count === 0 && s.non429Failures.length === 0);
+  const highestClean = cleanLevels.length > 0 ? cleanLevels[cleanLevels.length - 1] : null;
+  const level8 = levelSummaries.find(s => s.concurrency === 8);
+  const highestLevel = levelSummaries.length > 0 ? levelSummaries[levelSummaries.length - 1] : null;
+
+  if (level8 && Number.isFinite(level8.scaling)) {
+    concurrency8Scale = `${level8.scaling.toFixed(2)}×`;
+  } else if (highestClean && Number.isFinite(highestClean.scaling)) {
+    concurrency8Scale = `${highestClean.scaling.toFixed(2)}×`;
+  }
+
+  concurrencyCeilingText = highestClean
+    ? `${highestClean.concurrency} concurrent CPU jobs`
+    : (highestLevel
+      ? `0 clean at ${highestLevel.concurrency}×`
+      : (manageRateLimit?.rateLimited
+        ? `/manage/run 429 at ${manageRateLimit.firstRateLimitConcurrency ?? 'wave'}× (noop)`
+        : 'noop /manage/run burst (no 429)'));
+
+  const behaviorParts = [];
+  if (level8 && Number.isFinite(level8.scaling)) {
+    behaviorParts.push(`Median scaling ${concurrency8Scale} at 8× (median ${formatFixed(level8.medianWallMs, 1)} ms)`);
+  }
+  if (highestLevel && highestLevel !== highestClean) {
+    let failPart = `at ${highestLevel.concurrency}×: ${highestLevel.http429Count}/${highestLevel.totalCalls} HTTP 429`;
+    if (highestLevel.retryAfters.length > 0) {
+      failPart += ` (retry_after: ${highestLevel.retryAfters.join(', ')}s)`;
+    }
+    if (highestLevel.non429Failures.length > 0) {
+      const first = highestLevel.non429Failures[0];
+      const jobLabel = first.input?.job !== undefined ? `job ${first.input.job}: ` : '';
+      const errObj = { type: first.errorType, message: first.error, parameters: first.parameters, serverMs: first.serverMs };
+      failPart += `; ${highestLevel.non429Failures.length}/${highestLevel.totalCalls} failed (${jobLabel}${formatErrorText(errObj)})`;
+    }
+    behaviorParts.push(failPart);
+  }
+  if (manageRateLimit && typeof manageRateLimit === 'object') {
+    behaviorParts.push(
+      manageRateLimit.rateLimited
+        ? `noop /manage/run 429 at ${manageRateLimit.firstRateLimitConcurrency ?? 'wave'} (${manageRateLimit.totalNoopSucceeded}/${manageRateLimit.totalNoopSent} ok, retry_after=${manageRateLimit.retryAfter ?? 'unknown'}s)`
+        : `noop /manage/run: ${manageRateLimit.totalNoopSucceeded}/${manageRateLimit.totalNoopSent} ok (no 429)`,
+    );
+  }
+  concurrencyBehaviorText = behaviorParts.join('; ') || 'Measured live';
+  concurrencyComparisonText = 'Oct 9 baseline: 7.96× at 8× (~401 ms); 11/16 HTTP 429 (retry_after: 7)';
+
+  const sectionLines = [];
+  if (levelSummaries.length > 0) {
+    sectionLines.push('- **CPU Parallel Scaling Summary (250M `xorshift32` iterations per job)**:');
+    sectionLines.push('');
+    sectionLines.push('  | Concurrency | Trials (Clean/Total) | Median Wall Time | Throughput Scaling (vs 1×) | HTTP 429 | Non-429 Failures |');
+    sectionLines.push('  | :--- | :--- | :--- | :--- | :--- | :--- |');
+    for (const s of levelSummaries) {
+      const rlText = s.http429Count > 0
+        ? `${s.http429Count}/${s.totalCalls}${s.retryAfters.length ? ` (retry_after: ${s.retryAfters.join(', ')}s)` : ''}`
+        : `0/${s.totalCalls}`;
+      const non429Text = s.non429Failures.length > 0
+        ? `${s.non429Failures.length}/${s.totalCalls}`
+        : `0/${s.totalCalls}`;
+      sectionLines.push(
+        `  | ${s.concurrency}× | ${s.cleanTrials}/${s.trials} | ${formatFixed(s.medianWallMs, 1)} ms | ${s.scaling ? `${s.scaling.toFixed(2)}×` : 'N/A'} | ${rlText} | ${non429Text} |`,
+      );
+    }
+    sectionLines.push('');
+
+    const allNon429 = levelSummaries.flatMap(s => s.non429Failures.map(r => ({ concurrency: s.concurrency, r })));
+    if (allNon429.length > 0) {
+      const details = allNon429.slice(0, 5).map(({ concurrency, r }) => {
+        const jobTag = r.input?.job !== undefined ? `job ${r.input.job}` : 'job';
+        const errObj = { type: r.errorType, message: r.error, parameters: r.parameters, serverMs: r.serverMs };
+        return `\`${concurrency}× ${jobTag}\`: \`${formatErrorText(errObj)}\``;
+      });
+      sectionLines.push(`- **Execution Failures Observed**: ${details.join('; ')}${allNon429.length > 5 ? ` (+${allNon429.length - 5} more)` : ''}.`);
+    } else {
+      sectionLines.push('- **Execution Failures Observed**: None across all CPU parallel trials.');
+    }
+
+    const total429 = levelSummaries.reduce((sum, s) => sum + s.http429Count, 0);
+    if (total429 > 0) {
+      const allRa = [...new Set(levelSummaries.flatMap(s => s.retryAfters))];
+      sectionLines.push(`- **CPU-Batch HTTP 429 Throttling**: **${total429}** requests returned \`RATE_LIMITED\`${allRa.length ? ` (\`retry_after: ${allRa.join(', ')}s\`)` : ''}.`);
+    } else {
+      sectionLines.push('- **CPU-Batch HTTP 429 Throttling**: **0** requests hit HTTP 429 across the CPU concurrency batches.');
+    }
+  }
+
+  if (manageRateLimit && typeof manageRateLimit === 'object') {
+    const trialsSummary = Array.isArray(manageRateLimit.concurrentTrials)
+      ? manageRateLimit.concurrentTrials.map(t => `${t.concurrency}×: ${t.okCount}/${t.concurrency} ok${t.http429Count ? `, ${t.http429Count}×429` : ''}${t.otherFailureCount ? `, ${t.otherFailureCount} err` : ''}`).join('; ')
+      : '';
+    sectionLines.push(
+      `- **Lightweight \`noop\` Management API \`/manage/run\` Rate-Limit Burst**: ` +
+      (manageRateLimit.rateLimited
+        ? `Hit HTTP 429 (\`${formatErrorText(manageRateLimit.first429Error, 'RATE_LIMITED')}\`, \`retry_after: ${manageRateLimit.retryAfter ?? 'unknown'}s\`) after ${manageRateLimit.totalNoopSucceeded}/${manageRateLimit.totalNoopSent} calls` +
+          (manageRateLimit.firstRateLimitConcurrency ? ` (at ${manageRateLimit.firstRateLimitConcurrency}× concurrent)` : ' (during rapid 16-call waves)') + '.'
+        : `Completed **${manageRateLimit.totalNoopSucceeded}/${manageRateLimit.totalNoopSent}** lightweight calls without hitting HTTP 429.`) +
+      (trialsSummary ? ` Concurrent steps: ${trialsSummary}.` : '') +
+      (manageRateLimit.rapidWaves ? ` Rapid waves: ${manageRateLimit.rapidWaves.okCount}/${manageRateLimit.rapidWaves.sent} ok in ${manageRateLimit.rapidWaves.elapsedSeconds} s (${manageRateLimit.rapidWaves.http429Count}×429).` : ''),
+    );
+  }
+
+  sectionLines.push('- **Operational Takeaway**: These measurements reflect the Management API (`/manage/run`) and worker queuing behavior under load; compare against the October 9 baseline (`7.96×` at 8×, `11/16` HTTP 429 at 16×).');
+  concurrencyDetailSection = sectionLines.join('\n');
 } else {
   baselineFallbackMetrics.push('parallel');
 }
@@ -304,7 +803,10 @@ if (cacheLimits && typeof cacheLimits === 'object') {
   if (canaryInconclusive) {
     evictionSummary = `Eviction inconclusive (canary ${canaryHits}/${canaryAttempts} — possible isolate-local/ephemeral cache across /manage/run)`;
   } else if (ev.evictionObserved) {
-    evictionSummary = `Eviction observed at ~${formatMiB(ev.evictionAtBytes ?? ev.totalValueJsonBytes ?? 0)}`;
+    const capBytes = Number.isFinite(ev.estimatedCapacityBytes)
+      ? ev.estimatedCapacityBytes
+      : (ev.evictionAtBytes ?? ev.totalValueJsonBytes ?? 0);
+    evictionSummary = `Eviction observed — surviving capacity ~${formatMiB(capBytes)}`;
   } else {
     evictionSummary = `≥ ${formatMiB(ev.totalValueJsonBytes ?? 0)} (${ev.stoppedReason ?? 'safety-cap'} reached; no eviction observed — lower bound)`;
   }
@@ -314,17 +816,31 @@ if (cacheLimits && typeof cacheLimits === 'object') {
   const gmPayload = cacheLimits.getManyPayload;
   cacheComparisonText = gmPayload && typeof gmPayload === 'object'
     ? (gmPayload.limitHit
-      ? `getMany payload cap hit at ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatMiB(gmPayload.largestPassingCombinedBytes)})`
+      ? `getMany payload cap hit at ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatMiB(gmPayload.largestPassingCombinedBytes)} — ${formatErrorText(gmPayload.error)})`
       : `getMany ${gmPayload.maxTestedKeys ?? 'N/A'} large keys passed (${formatMiB(gmPayload.largestPassingCombinedBytes)})`)
     : 'getMany payload probe skipped';
 
-  cacheDetailSection = [
+  const frontierNote = ev.evictionFrontier
+    ? ` Frontier (untouched binary search): newest evicted idx=${ev.evictionFrontier.newestEvictedIndex}, oldest surviving idx=${ev.evictionFrontier.oldestSurvivingIndex ?? 'none'} (${formatNumber(ev.evictionFrontier.survivingKeys)} surviving keys ≈ **${formatMiB(ev.evictionFrontier.estimatedCapacityBytes)}**).`
+    : '';
+  const cacheLines = [
     `- **Key & Value Boundaries**: 128-char key ${b.keySize?.passed128 ? 'passed' : 'failed'}, 129-char key ${b.keySize?.passed129 ? 'passed' : 'rejected'} (\`${formatErrorText(b.keySize?.error129, 'none')}\`). Max JSON value: **${formatNumber(valBytes)} bytes** (next byte ${formatNumber(b.valueSize?.smallestFailingAsciiBytes)} rejected); multi-byte UTF-8 check indicates **${unit}**.`,
     `- **TTL & Batch Limits**: TTL \`2,592,000 s\` ${b.ttl?.passed2592000 ? 'passed' : 'failed'}, \`2,592,001 s\` ${b.ttl?.passed2592001 ? 'passed' : 'rejected'}, \`0 s\` ${b.ttl?.passed0 ? 'passed' : 'rejected'}. \`getMany\` 100 keys ${b.getManyCount?.passed100 ? 'passed' : 'failed'}, 101 keys ${b.getManyCount?.passed101 ? 'passed' : 'rejected'}. Atomic ops + BigInt check: **${b.ops?.ok ? 'passed' : 'failed'}**.`,
     `- **Cross-Invocation Canary**: **${canaryHits}/${canaryAttempts}** hits across separate \`/manage/run\` calls (${canary.persistent ? 'persistent across invocations' : 'inconclusive — possible isolate-local/ephemeral cache'}).`,
     `- **\`getMany\` Large-Payload Probe**: ${gmPayload && typeof gmPayload === 'object' ? (gmPayload.limitHit ? `Rejected at ${gmPayload.smallestFailingKeys ?? 'N/A'} keys; largest passing batch was ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(gmPayload.error)}\`.` : `All ${gmPayload.maxTestedKeys ?? 'N/A'} large keys returned (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes, ${gmPayload.largestPassingHits ?? 'N/A'} hits) with no response-size rejection.`) : 'Not run.'}`,
-    `- **Eviction Survey (cap: ${ev.maxMiBCap ?? 16} MiB / ${ev.maxSecondsCap ?? 120} s, TTL ${ev.ttlSeconds ?? 300} s)**: ${evictionSummary}. Keys written: ${ev.keysWritten ?? 0} (${formatNumber(ev.totalValueJsonBytes ?? 0)} value bytes in ${ev.elapsedSeconds ?? 0} s).`,
-  ].join('\n');
+    `- **Eviction Survey (cap: ${ev.maxMiBCap ?? 128} MiB / ${ev.maxSecondsCap ?? 240} s, TTL ${ev.ttlSeconds ?? 900} s${ev.checkedFreshOnly ? ', untouched indices only' : ''})**: ${evictionSummary}. Keys written: ${ev.keysWritten ?? 0} (${formatNumber(ev.totalValueJsonBytes ?? 0)} value bytes in ${ev.elapsedSeconds ?? 0} s).${frontierNote}`,
+  ];
+  const ipcCache = cacheLimits.ipcByteVsCount;
+  if (ipcCache && typeof ipcCache === 'object' && !ipcCache.skipped) {
+    cacheLines.push(
+      `- **IPC Byte vs Key-Count Check (64 × 32 KiB)**: ${ipcCache.limitHit ? `Hit cap at ${ipcCache.smallestFailingKeys ?? 'N/A'} keys; largest passing **${ipcCache.largestPassingKeys ?? 'N/A'} keys** (${formatNumber(ipcCache.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(ipcCache.error)}\`.` : `All ${ipcCache.largestPassingKeys ?? 'N/A'} × 32 KiB keys returned (${formatNumber(ipcCache.largestPassingCombinedBytes)} bytes).`}`,
+    );
+  }
+  const cacheOpsText = formatOpLimitSummary(cacheLimits.opLimits);
+  if (cacheOpsText) {
+    cacheLines.push(`- **Normal Operation Limits (\`cache.get\` / \`cache.set\`)**: ${cacheOpsText}.`);
+  }
+  cacheDetailSection = cacheLines.join('\n');
 }
 
 // --- 7. Persistent KV Store (sdk/kv, v0.3.0) ---
@@ -341,7 +857,10 @@ if (kvLimits && typeof kvLimits === 'object') {
   const b = kvLimits.boundaries ?? {};
   const st = kvLimits.storage ?? {};
   const ep = kvLimits.entriesPageProbe;
+  const epSmall = kvLimits.entriesSmallValueProbe;
   const gmPayload = kvLimits.getManyPayload;
+  const gmExact = kvLimits.getManyExactBytes;
+  const ipcKv = kvLimits.ipcByteVsCount;
   const valBytes = Number.isFinite(b.valueSize?.largestPassingAsciiBytes) ? b.valueSize.largestPassingAsciiBytes : null;
   const unit = formatEncodingUnit(b.valueSize?.encodingCheck?.unit);
 
@@ -356,19 +875,24 @@ if (kvLimits && typeof kvLimits === 'object') {
     const r = kvLimits.rateLimits?.[mode];
     if (!r || typeof r !== 'object') return `${mode}: n/a`;
     if (r.skippedDueToLongRetryAfter) return `${mode}: skipped (retry_after=${r.observedRetryAfter ?? 'unknown'}s)`;
-    if (r.rateLimited) return `${mode}: 429 after ${r.succeeded ?? 'N/A'} (retry_after=${r.retryAfter ?? 'unknown'}s)`;
+    if (r.rateLimited) return `${mode}: 429 after ${formatNumber(r.succeeded)} (retry_after=${r.retryAfter ?? 'unknown'}s)`;
     if (r.ok === false) return `${mode}: error (${formatErrorText(r.error)})`;
-    if (r.stoppedByTimeBudget) return `${mode}: ${r.succeeded ?? 'N/A'} ok (time budget)`;
-    return `${mode}: ${r.succeeded ?? 'N/A'}/${r.attempts ?? 'N/A'} ok`;
+    if (r.stoppedByFrozenClock) return `${mode}: ${formatNumber(r.succeeded)} ok (frozen-clock cap)`;
+    if (r.stoppedByTimeBudget) return `${mode}: ${formatNumber(r.succeeded)} ok (time budget)`;
+    return `${mode}: ${formatNumber(r.succeeded)}/${formatNumber(r.attempts)} ok`;
   });
 
   kvThresholdText = `${valBytes !== null ? `${formatNumber(valBytes)} B (${unit})` : 'N/A'} value; ${storageSummary}`;
   kvBehaviorText = rlSummaryParts.join('; ');
-  kvComparisonText = ep?.ok
-    ? `entries(${ep.requestedLimit ?? 100}) returned ${ep.returnedEntries ?? 'N/A'} items (${formatMiB(ep.returnedTotalBytes)}, cursor=${ep.hasCursor ? 'more' : 'null'})`
-    : (ep && ep.ok === false
-      ? `entries page probe failed (${formatErrorText(ep.error)})`
-      : 'entries page probe not available');
+  if (epSmall?.ok) {
+    kvComparisonText = `entries(100×${formatBytesHuman(epSmall.valueBytesEach ?? 16384)}): ${epSmall.returnedEntries} items (${formatMiB(epSmall.returnedTotalBytes)}, cursor=${epSmall.hasCursor ? 'more' : 'null'})`;
+  } else if (ep?.ok) {
+    kvComparisonText = `entries(${ep.requestedLimit ?? 100}) returned ${ep.returnedEntries ?? 'N/A'} items (${formatMiB(ep.returnedTotalBytes)}, cursor=${ep.hasCursor ? 'more' : 'null'})`;
+  } else if (ep && ep.ok === false) {
+    kvComparisonText = `entries page probe failed (${formatErrorText(ep.error)})`;
+  } else {
+    kvComparisonText = 'entries page probe not available';
+  }
 
   const ow = st.overwriteFull;
   let overwriteText;
@@ -384,6 +908,8 @@ if (kvLimits && typeof kvLimits === 'object') {
     const r = kvLimits.rateLimits?.[mode];
     if (!r || typeof r !== 'object') return `  - \`${mode}\`: not run`;
     if (r.skippedDueToLongRetryAfter) return `  - \`${mode}\`: skipped because prior mode returned \`retry_after: ${r.observedRetryAfter ?? 'unknown'}s\` (> 65 s cap)`;
+    const invNote = Number.isFinite(r.invocations) ? ` across ${r.invocations} invocation(s)` : '';
+    const frozenNote = r.clockFrozenAcrossAwait ? ' [clock frozen across await]' : '';
     if (r.rateLimited) {
       const cbEntries = r.crossBucket && typeof r.crossBucket === 'object' ? Object.entries(r.crossBucket) : [];
       const cb = cbEntries
@@ -394,24 +920,57 @@ if (kvLimits && typeof kvLimits === 'object') {
           return `${other}=err(${formatErrorText(res.error)})`;
         })
         .join(', ');
-      return `  - \`${mode}\`: hit \`RATE_LIMITED\` after **${r.succeeded ?? 'N/A'}** calls (\`retry_after: ${r.retryAfter ?? 'unknown'}s\`); immediate cross-bucket checks: ${cb || 'none'}`;
+      return `  - \`${mode}\`: hit \`RATE_LIMITED\` after **${formatNumber(r.succeeded)}** calls${invNote} (\`retry_after: ${r.retryAfter ?? 'unknown'}s\`); immediate cross-bucket checks: ${cb || 'none'}${frozenNote}`;
     }
     if (r.ok === false) {
-      return `  - \`${mode}\`: failed (\`${formatErrorText(r.error)}\`)`;
+      return `  - \`${mode}\`: failed (\`${formatErrorText(r.error)}\`)${frozenNote}`;
     }
-    return `  - \`${mode}\`: **${r.succeeded ?? 'N/A'}/${r.attempts ?? 'N/A'}** succeeded without \`RATE_LIMITED\`${r.stoppedByTimeBudget ? ' (stopped by 15 s internal time budget)' : ''}`;
+    const budgetSec = Number.isFinite(r.budgetMs) ? `${formatFixed(r.budgetMs / 1000, 1)} s` : 'internal';
+    const stopTag = r.stoppedReason === 'time-cap'
+      ? ` (stopped by ${r.elapsedSeconds ?? '15'} s outer time cap)`
+      : (r.stoppedByFrozenClock
+        ? ' (stopped by frozen-clock safety cap)'
+        : (r.stoppedByTimeBudget ? ` (stopped by ${budgetSec} internal time budget)` : ''));
+    return `  - \`${mode}\`: **${formatNumber(r.succeeded)}/${formatNumber(r.attempts)}** succeeded${invNote} without \`RATE_LIMITED\`${stopTag}${frozenNote}`;
   });
 
-  kvDetailSection = [
+  const kvLines = [
     `- **Key & Value Boundaries**: 128-char key ${b.keySize?.passed128 ? 'passed' : 'failed'}, 129-char key ${b.keySize?.passed129 ? 'passed' : 'rejected'}. Max JSON value: **${formatNumber(valBytes)} bytes** (next byte ${formatNumber(b.valueSize?.smallestFailingAsciiBytes)} rejected); multi-byte UTF-8 check indicates **${unit}**.`,
     `- **Pagination & Batch Limits**: \`getMany\` 100=${b.getManyCount?.passed100 ? 'pass' : 'fail'}/101=${b.getManyCount?.passed101 ? 'pass' : 'fail'}; \`list\` 1000=${b.listLimit?.passed1000 ? 'pass' : 'fail'}/1001=${b.listLimit?.passed1001 ? 'pass' : 'fail'}; \`entries\` 100=${b.entriesLimit?.passed100 ? 'pass' : 'fail'}/101=${b.entriesLimit?.passed101 ? 'pass' : 'fail'}. Atomic ops + BigInt + consistent/list/entries check: **${b.ops?.ok ? 'passed' : 'failed'}**.`,
-    `- **Undocumented \`kv.entries()\` Page Byte Cap**: ${ep?.ok ? `Requested \`limit: ${ep.requestedLimit ?? 100}\` with ${ep.totalStoredKeysAtProbe ?? 'N/A'} stored keys → returned **${ep.returnedEntries ?? 'N/A'} entries** (${formatNumber(ep.returnedKeyBytes)} key bytes + ${formatNumber(ep.returnedValueJsonBytes)} value bytes = **${formatNumber(ep.returnedTotalBytes)} bytes**, \`cursor\`: ${ep.hasCursor ? 'non-null (truncated)' : 'null'}).` : (ep && ep.ok === false ? `Failed (\`${formatErrorText(ep.error)}\`).` : 'Not measured.')}`,
-    `- **\`getMany\` Large-Payload Probe**: ${gmPayload && typeof gmPayload === 'object' ? (gmPayload.limitHit ? `Rejected at ${gmPayload.smallestFailingKeys ?? 'N/A'} keys; largest passing batch was ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes).` : `All ${gmPayload.maxTestedKeys ?? 'N/A'} large keys returned (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes, ${gmPayload.largestPassingHits ?? 'N/A'} hits).`) : 'Not run.'}`,
+  ];
+
+  if (epSmall && typeof epSmall === 'object' && !epSmall.skipped) {
+    kvLines.push(
+      `- **\`kv.entries()\` Small-Value Page Probe (100 × ${formatBytesHuman(epSmall.valueBytesEach ?? 16384)}, below 2 MiB IPC)**: ${epSmall.ok ? `Requested \`limit: 100\` with ${epSmall.totalStoredKeysAtProbe} stored keys → returned **${epSmall.returnedEntries} entries** (${formatNumber(epSmall.returnedTotalBytes)} bytes, \`cursor\`: ${epSmall.hasCursor ? 'non-null (truncated)' : 'null'}).` : `Failed (\`${formatErrorText(epSmall.error)}\`).`}`,
+    );
+  }
+  kvLines.push(
+    `- **Undocumented \`kv.entries()\` Large-Value Page Cap (64 KiB keys)**: ${ep?.ok ? `Requested \`limit: ${ep.requestedLimit ?? 100}\` with ${ep.totalStoredKeysAtProbe ?? 'N/A'} stored keys → returned **${ep.returnedEntries ?? 'N/A'} entries** (${formatNumber(ep.returnedTotalBytes)} bytes, \`cursor\`: ${ep.hasCursor ? 'non-null (truncated)' : 'null'})${ep.smallestFailingLimit ? `; failed at \`limit: ${ep.smallestFailingLimit}\` (\`${formatErrorText(ep.errorAtNextLimit)}\`)` : ''}.` : (ep && ep.ok === false ? `Failed (\`${formatErrorText(ep.error)}\`).` : 'Not measured.')}`,
+  );
+  kvLines.push(
+    `- **\`getMany\` Large-Payload Probe**: ${gmPayload && typeof gmPayload === 'object' ? (gmPayload.limitHit ? `Rejected at ${gmPayload.smallestFailingKeys ?? 'N/A'} keys; largest passing batch was ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(gmPayload.error)}\`.` : `All ${gmPayload.maxTestedKeys ?? 'N/A'} large keys returned (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes, ${gmPayload.largestPassingHits ?? 'N/A'} hits).`) : 'Not run.'}`,
+  );
+  if (gmExact && typeof gmExact === 'object') {
+    kvLines.push(
+      `- **\`getMany\` Exact 2 MiB Byte Threshold (${gmExact.baseCount} × 64 KiB + variable 32nd key)**: ${gmExact.limitHit ? `Passed up to **${formatNumber(gmExact.largestPassingCombinedBytes)} combined bytes** (${formatNumber(gmExact.largestPassingValueBytes)} value bytes; 32nd key ${formatNumber(gmExact.largestPassingVarBytes)} B pass / ${formatNumber(gmExact.smallestFailingVarBytes)} B fail) — error: \`${formatErrorText(gmExact.error)}\`.` : `Passed up to ${formatNumber(gmExact.largestPassingCombinedBytes)} combined bytes with no hang.`}`,
+    );
+  }
+  if (ipcKv && typeof ipcKv === 'object' && !ipcKv.skipped) {
+    kvLines.push(
+      `- **IPC Byte vs Key-Count Check (64 × 32 KiB)**: ${ipcKv.limitHit ? `Hit cap at ${ipcKv.smallestFailingKeys ?? 'N/A'} keys; largest passing **${ipcKv.largestPassingKeys ?? 'N/A'} keys** (${formatNumber(ipcKv.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(ipcKv.error)}\`.` : `All ${ipcKv.largestPassingKeys ?? 'N/A'} × 32 KiB keys returned (${formatNumber(ipcKv.largestPassingCombinedBytes)} bytes).`}`,
+    );
+  }
+  kvLines.push(
     `- **Persistent Storage Quota (caps: ${st.maxMiBCap ?? 128} MiB / ${st.maxSecondsCap ?? 600} s, safety TTL ${st.ttlSeconds ?? 3600} s)**: ${storageSummary}. Accounting: **${st.keysWritten ?? 0} keys** (${formatNumber(st.totalKeyBytes ?? 0)} key bytes + ${formatNumber(st.totalValueJsonBytes ?? 0)} value bytes = ${formatNumber(st.totalCombinedBytes ?? 0)} combined bytes; ambiguous batches: ${st.ambiguousBatches ?? 0}).`,
     `- **Full-Store Overwrite Behavior**: ${overwriteText}`,
     `- **Rate Limits & Cross-Bucket Sharing (run after \`verify-empty\` cleanup)**:`,
     ...crossBucketLines,
-  ].join('\n');
+  );
+  const kvOpsText = formatOpLimitSummary(kvLimits.opLimits);
+  if (kvOpsText) {
+    kvLines.push(`- **Normal Operation Limits (\`kv.get\` / \`kv.set\`)**: ${kvOpsText}.`);
+  }
+  kvDetailSection = kvLines.join('\n');
 }
 
 // --- 8. Background Tasks & Schedules (tasks/ & sdk/tasks, v0.3.0) ---
@@ -419,7 +978,7 @@ let tasksThresholdText = 'Not measured yet (v0.3.0 probe ready)';
 let tasksBehaviorText = 'Documented: ≤10 enqueues/run, ≤24 h ahead, at-most-once, UTC 5-field cron';
 let tasksComparisonText = 'New in v0.3.0 — run `npm run probe -- tasks` (deploy-free)';
 let tasksSource = 'not measured';
-let tasksDetailSection = `- **Status**: Not measured in this run. Execute \`npm run probe -- tasks\` (or the \`tasks\` CI phase) to query \`GET /manage/tasks\`, validate \`tasks.enqueue\` error behavior deploy-free, and compare \`tasks/capacityProbe\` CPU/heap boundaries via \`/manage/run\`.`;
+let tasksDetailSection = `- **Status**: Not measured in this run. Execute \`npm run probe -- tasks\` (or the \`tasks\` CI phase) to query \`GET /manage/tasks\`, validate \`tasks.enqueue\` error behavior deploy-free, and compare \`tasks/capacityProbe\` CPU/heap/wall-clock boundaries via \`/manage/run\`.`;
 
 if (tasksLimits && typeof tasksLimits === 'object') {
   const v = tasksLimits.cliVersion || installedCliVersion;
@@ -434,7 +993,8 @@ if (tasksLimits && typeof tasksLimits === 'object') {
   if (!tc.directRunSupported) {
     cpuPart = `direct \`tasks/*\` run unsupported (${formatErrorText(tc.error, 'error')})`;
   } else if (tc.cpu?.limitConfirmed) {
-    cpuPart = `~${formatFixed(tc.cpu.terminationMs, 1)} ms CPU (\`${formatErrorText(tc.cpu.error, 'CPU timer exceeded')}\`)`;
+    const tSec = Number.isFinite(tc.cpu.terminationMs) ? ` (~${formatFixed(tc.cpu.terminationMs / 1000, 1)} s)` : '';
+    cpuPart = `~${formatFixed(tc.cpu.terminationMs, 1)} ms${tSec} CPU (\`${formatErrorText(tc.cpu.error, 'CPU timer exceeded')}\`)`;
   } else if (Number.isFinite(tc.cpu?.largestSuccessfulIterations) && tc.cpu.largestSuccessfulIterations > 0) {
     cpuPart = `> ${formatFixed(tc.cpu.largestSuccessfulServerMs, 1)} ms (${formatNumber(tc.cpu.largestSuccessfulIterations)} iters completed — lower bound)`;
   } else {
@@ -450,7 +1010,16 @@ if (tasksLimits && typeof tasksLimits === 'object') {
     heapPart = `≥ ${tc.heap?.largestSuccessfulMiB ?? 0} MiB (lower bound)`;
   }
 
-  tasksThresholdText = `${heapPart}; ${cpuPart} (via \`/manage/run\`)`;
+  let taskWallPart = '';
+  if (tc.directRunSupported && tc.wallClock && typeof tc.wallClock === 'object') {
+    if (tc.wallClock.limitConfirmed && Number.isFinite(tc.wallClock.terminationMs)) {
+      taskWallPart = `; ~${formatFixed(tc.wallClock.terminationMs, 1)} ms (~${formatFixed(tc.wallClock.terminationMs / 1000, 1)} s) Wall`;
+    } else if (Number.isFinite(tc.wallClock.largestPassingServerMs)) {
+      taskWallPart = `; > ${formatFixed(tc.wallClock.largestPassingServerMs, 1)} ms Wall (lower bound)`;
+    }
+  }
+
+  tasksThresholdText = `${heapPart}; ${cpuPart}${taskWallPart} (via \`/manage/run\`)`;
   if (!ps) {
     tasksBehaviorText = 'Payload probe not run';
   } else if (ps.maskedByTaskNotFound) {
@@ -493,8 +1062,88 @@ if (tasksLimits && typeof tasksLimits === 'object') {
     `- **\`GET /manage/tasks\` Management API**: ${mt.ok ? `HTTP ${mt.httpStatus ?? 'unknown'} OK — \`pending: ${mtCounters.pending ?? 'unknown'}\`, \`running: ${mtCounters.running ?? 'unknown'}\`, schedules: ${mtCounters.scheduleCount ?? 'unknown'}, \`in_sync: ${mtCounters.inSync ?? 'unknown'}\`.` : `Failed (${formatErrorText(mt.error, `HTTP ${mt.httpStatus ?? 'unknown'}`)}).`}`,
     `- **\`tasks.enqueue\` Validation (via \`endpoints/capacityProbe\`, deploy-free)**: ${validationSummary}`,
     `- **\`tasks.enqueue\` Payload Size Probe**: ${payloadDetail}`,
-    `- **\`tasks/capacityProbe\` Execution Boundaries (measured via \`/manage/run\`, deploy-free; bypasses queue)**: ${tc.directRunSupported ? `JS heap: **${heapPart}**; Continuous CPU: **${cpuPart}**.` : `Direct \`tasks/*\` execution via \`/manage/run\` was rejected: \`${formatErrorText(tc.error, 'unknown error')}\`.`}`,
+    `- **\`tasks/capacityProbe\` Execution Boundaries (measured via \`/manage/run\`, deploy-free; bypasses queue)**: ${tc.directRunSupported ? `JS heap: **${heapPart}**; Continuous CPU: **${cpuPart}**${taskWallPart ? `; Wall-Clock: **${taskWallPart.replace(/^;\s*/, '')}**` : ''}.` : `Direct \`tasks/*\` execution via \`/manage/run\` was rejected: \`${formatErrorText(tc.error, 'unknown error')}\`.`}`,
     `- **Methodology Caveat**: ${tasksLimits.executionCaveat ?? 'Measured via /manage/run (deploy-free; bypasses the task queue). Live queued task limits, queue depth, task concurrency, 10-enqueue/run enforcement, and schedule caps require a deployed task and remain unmeasured.'}`,
+  ].join('\n');
+}
+
+// --- 9. Sandbox, /manage/run, Logging & Outbound fetch Limits ---
+let sandboxThresholdText = 'Not measured yet (v0.3.0 probe ready)';
+let sandboxBehaviorText = 'Run `npm run probe -- sandbox` (deploy-free)';
+let sandboxComparisonText = 'Args/sources/return caps, console.log caps, outbound fetch limits';
+let sandboxSource = 'not measured';
+let sandboxDetailSection = '- **Status**: Not measured in this run. Execute `npm run probe -- sandbox` (or the `sandbox` CI phase) to measure `/manage/run` payload ceilings, `console.log` capture caps, Wall-Clock Timer, and outbound `fetch` behavior.';
+
+if (sandboxLimits && typeof sandboxLimits === 'object') {
+  const v = sandboxLimits.cliVersion || installedCliVersion;
+  sandboxSource = `live (v${v})`;
+  liveMetrics.push(`sandbox (v${v})`);
+  const mp = sandboxLimits.manageRunPayloads ?? {};
+  const cl = sandboxLimits.consoleLogs ?? {};
+  const of = sandboxLimits.outboundFetch ?? {};
+
+  const compactSize = (b) => {
+    if (!b || typeof b !== 'object') return 'n/a';
+    if (b.limitConfirmed) return `${formatBytesHuman(b.largestPassingBytes)} pass/${formatBytesHuman(b.smallestFailingBytes)} fail`;
+    return `≥ ${formatBytesHuman(b.largestPassingBytes)}`;
+  };
+  sandboxThresholdText = `args ${compactSize(mp.argsSize)}; sources ${compactSize(mp.sourcesSize)}; return ${compactSize(mp.returnSize)}`;
+  sandboxBehaviorText = `console.log: line=${cl.singleLine?.truncated ? `${formatNumber(cl.singleLine.truncatedAtChars)} chars (M)` : `≥${formatNumber(cl.singleLine?.maxCapturedChars)}`}, entries=${cl.entryCount?.capObserved ? formatNumber(cl.entryCount.maxCapturedEntries) : `≥${formatNumber(cl.entryCount?.maxCapturedEntries)}`}, bytes=${cl.totalBytes?.capObserved ? formatBytesHuman(cl.totalBytes.maxCapturedBytes) : `≥${formatBytesHuman(cl.totalBytes?.maxCapturedBytes)}`}`;
+
+  const fetchSummaryParts = [];
+  if (of.redirects?.tested) {
+    fetchSummaryParts.push(
+      of.redirects.smallestFailingHops
+        ? `redirects: ${of.redirects.largestPassingHops} pass / ${of.redirects.smallestFailingHops} ${of.redirects.failOutcomeClass}`
+        : `redirects ≥ ${of.redirects.largestPassingHops}`,
+    );
+  }
+  if (of.burst) {
+    fetchSummaryParts.push(`burst clean: ${of.burst.largestCleanBurst ?? 0}${of.burst.failOutcomeClass ? ` (${of.burst.failOutcomeClass})` : ''}`);
+  }
+  if (of.requestBody?.tested) {
+    fetchSummaryParts.push(
+      of.requestBody.smallestFailingBytes
+        ? `POST body: ${formatBytesHuman(of.requestBody.largestPassingBytes)} pass (${of.requestBody.failOutcomeClass})`
+        : `POST body ≥ ${formatBytesHuman(of.requestBody.largestPassingBytes)}`,
+    );
+  }
+  sandboxComparisonText = fetchSummaryParts.join('; ') || 'Outbound fetch probes unavailable';
+
+  const ssrfItems = Array.isArray(of.ssrf?.results)
+    ? of.ssrf.results.map(item => `\`${item.url}\`: ${item.blocked ? `blocked (\`${formatErrorText(item.error)}\`)` : `HTTP ${item.httpStatus}`}`).join('; ')
+    : (of.ssrf?.error ? `failed (\`${formatErrorText(of.ssrf.error)}\`)` : 'not run');
+
+  const bodyDetail = !of.requestBody?.tested
+    ? 'Not run (no reachable HTTPS echo target).'
+    : (of.requestBody.smallestFailingBytes
+      ? `Passed up to **${formatBytesHuman(of.requestBody.largestPassingBytes)}**; stopped at **${formatBytesHuman(of.requestBody.smallestFailingBytes)}** — classified as **\`${of.requestBody.failOutcomeClass}\`**` +
+        (of.requestBody.failOutcomeClass === 'upstream_http_error'
+          ? ` (remote HTTP ${of.requestBody.failHttpStatus} — lower bound for Telegram platform)`
+          : (of.requestBody.failOutcomeClass === 'wall_timer_exceeded'
+            ? ` (isolate 3 s Wall Timer hit during upload — NOT a \`fetch\` size cap)`
+            : ` (\`${formatErrorText(of.requestBody.error)}\`)`)) + '.'
+      : `Passed up to **${formatBytesHuman(of.requestBody.largestPassingBytes)}** with no rejection.`);
+
+  const redirectDetail = !of.redirects?.tested
+    ? 'Not run (no reachable `/redirect/{n}` target).'
+    : (of.redirects.smallestFailingHops
+      ? `Passed **${of.redirects.largestPassingHops}** hops; failed at **${of.redirects.smallestFailingHops}** hops — classified as **\`${of.redirects.failOutcomeClass}\`** (\`${formatErrorText(of.redirects.error)}\`).`
+      : `Passed up to **${of.redirects.largestPassingHops}** hops on \`${of.redirects.host}\`.`);
+
+  const burstDetail = of.burst && Array.isArray(of.burst.runs) && of.burst.runs.length > 0
+    ? of.burst.runs.map(r => `${r.requested} reqs → ${r.succeeded ?? 0}/${r.attempted ?? 0} ok (\`${r.outcomeClass}\`${r.stoppedByTimeBudget ? ', time-budget' : ''}${r.stoppedByFrozenClock ? ', frozen-clock' : ''})`).join('; ')
+    : 'Not run.';
+
+  sandboxDetailSection = [
+    `- **\`/manage/run\` Request \`args\` JSON Size**: ${formatSizeBoundary(mp.argsSize, 'args')}.`,
+    `- **\`/manage/run\` Request \`sources\` JS Size**: ${formatSizeBoundary(mp.sourcesSize, 'sources')}.`,
+    `- **\`/manage/run\` Return JSON Payload Size**: ${formatSizeBoundary(mp.returnSize, 'return')}.`,
+    `- **\`console.log\` Capture Limits**: Single-line: ${cl.singleLine?.truncated ? `truncated via \`M\` wire key at **${formatNumber(cl.singleLine.truncatedAtChars)} chars**` : `no truncation up to **${formatNumber(cl.singleLine?.maxCapturedChars)} chars**`}; Entry count: ${cl.entryCount?.capObserved ? `capped at **${formatNumber(cl.entryCount.maxCapturedEntries)} entries**` : `≥ **${formatNumber(cl.entryCount?.maxCapturedEntries)} entries**`}; Total captured bytes: ${cl.totalBytes?.capObserved ? `capped at **${formatBytesHuman(cl.totalBytes.maxCapturedBytes)}** (${formatNumber(cl.totalBytes.maxCapturedBytes)} bytes)` : `≥ **${formatBytesHuman(cl.totalBytes?.maxCapturedBytes)}**`}.`,
+    `- **Outbound \`fetch\` Connectivity & SSRF**: Active test target: ${of.activeBase ? `\`${of.activeBase}\`` : 'none reachable'}. Private/loopback targets: ${ssrfItems}.`,
+    `- **Outbound \`fetch\` Redirects**: ${redirectDetail}`,
+    `- **Outbound \`fetch\` Concurrent Subrequest Burst (\`${of.burst?.target ?? 'n/a'}\`)**: ${burstDetail}`,
+    `- **Outbound \`fetch\` Request Body Size**: ${bodyDetail}`,
   ].join('\n');
 }
 
@@ -535,13 +1184,15 @@ The following matrix benchmarks the measured boundaries of the Telegram Serverle
 | Metric | Measured Threshold | Platform Behavior / Error Type | Baseline / Notes | Source |
 | :--- | :--- | :--- | :--- | :--- |
 | **JS Heap Boundary** | ${heapThresholdText} | \`${heapError}\` | ${heapDeltaText} | ${heapSource} |
-| **ArrayBuffer Max Write** | ${bufferThresholdText} | ${bufferBehaviorText} | ${bufferComparisonText} | ${bufferSource} |
+| **ArrayBuffer & Wasm Memory** | ${bufferThresholdText} | ${bufferBehaviorText} | ${bufferComparisonText} | ${bufferSource} |
 | **Synchronous CPU Time** | ${cpuThresholdText} | ${cpuBehaviorText} | ${cpuComparisonText} | ${cpuSource} |
+| **Wall-Clock Timer** | ${wallThresholdText} | ${wallBehaviorText} | ${wallComparisonText} | ${wallSource} |
 | **SQLite BLOB Storage** | ${storageThresholdText} | ${storageBehaviorText} | ${storageComparisonText} | ${storageSource} |
 | **Concurrency Ceiling** | ${concurrencyCeilingText} | ${concurrencyBehaviorText} | ${concurrencyComparisonText} | ${concurrencySource} |
 | **Volatile Cache (\`sdk/cache\`)** | ${cacheThresholdText} | ${cacheBehaviorText} | ${cacheComparisonText} | ${cacheSource} |
 | **Persistent KV (\`sdk/kv\`)** | ${kvThresholdText} | ${kvBehaviorText} | ${kvComparisonText} | ${kvSource} |
 | **Background Tasks (\`tasks/\`)** | ${tasksThresholdText} | ${tasksBehaviorText} | ${tasksComparisonText} | ${tasksSource} |
+| **Sandbox & \`/manage/run\`** | ${sandboxThresholdText} | ${sandboxBehaviorText} | ${sandboxComparisonText} | ${sandboxSource} |
 
 ---
 
@@ -553,34 +1204,28 @@ The following matrix benchmarks the measured boundaries of the Telegram Serverle
 - **Failure Trigger**: Exceeding **${heapFailing} MiB** immediately terminates the isolate with \`${heapError}\`.
 - **Architectural Note**: This represents the usable JS element payload within the V8 isolate; runtime internal metadata and SDK objects reduce raw headroom.
 
-### 2. Binary ArrayBuffer Storage
-- **Full Page Write Check (\`fill\`)**: Up to **${(maxFillBytes / (1024 ** 3)).toFixed(1)} GiB** (${maxFillBytes.toLocaleString()} bytes) was allocated, filled via 16 MiB slices, and verified at every 4 KiB memory page and terminal byte without corruption.
-- **Virtual Allocation vs Physical RSS (\`edges\`)**: Single buffers of **${(maxEdgeBytes / (1024 ** 3)).toFixed(1)} GiB** (${maxEdgeBytes.toLocaleString()} bytes) allocate successfully in isolated trials, but exhibit non-deterministic memory rejections across identical invocations.
-- **Hard Rejection Ceiling**: Allocating **8 GiB + 1 byte** (8,589,934,593 bytes) fails 100% of the time across single and chunked views with \`Terminated: Memory limit exceeded\`. Full writes of 8 GiB trigger \`Terminated: CPU timer exceeded\` before completing page checks.
+### 2. Binary ArrayBuffer & WebAssembly Memory
+${bufferDetailSection}
 
-### 3. Continuous Synchronous CPU Time
+### 3. Continuous Synchronous CPU Time & Wall-Clock Timer
 - **Workload**: Deterministic PRNG (\`xorshift32\`) compute loops without I/O or asynchronous pauses.
-- **Limit Enforcement**: The server's monotonic runtime monitor forcefully terminates execution at **${cpuThresholdText}** with \`${cpuError}\`.
+- **CPU Limit Enforcement**: The server's monotonic runtime monitor forcefully terminates execution at **${cpuThresholdText}** with \`${cpuError}\`.
 - **Clock Behavior**: Inside synchronous execution, \`Date.now()\` remains frozen and \`performance.now()\` is unavailable in the sandbox, confirming time slicing is enforced externally by the container supervisor.
-- **Throughput**: 1 billion \`xorshift32\` iterations execute in approximately ~1,366 ms server time.
+${cpuThroughputLine}
+${wallDetailLine}
 
-### 4. SQLite Persistent Storage Quota
+### 4. SQLite Persistent Storage Quota & Boundaries
 - **Probe Table Architecture**: Randomly generated probe table \`__tg_probe_<hex>\` populated with 64 KiB BLOBs via SQLite recursive CTEs.
 - **Capacity Ceiling**: Successfully stores **${storageThresholdText}** of raw binary payload.
 - **Enforcement Error**: Any subsequent insert encounters:
   \`\`\`text
-  Sqlite database size limit exceeded
-  Sqlite query failed (commit) [13] database or disk is full
+  ${storageError}
   \`\`\`
 - **Database Administration**: Administrative PRAGMAs (\`page_size\`, \`page_count\`, \`freelist_count\`), \`VACUUM\`, and \`SAVEPOINT\` are strictly denied by SQLite authorizer hooks. Logical cleanup via \`DROP TABLE\` successfully reclaims logical table space.
+${sqliteExtraLines.length > 0 ? sqliteExtraLines.join('\n') : ''}
 
 ### 5. Concurrency & Management API Rate Limits
-- **Parallel Scaling**: Concurrent requests demonstrate near-linear horizontal scaling across 1, 2, 4, and 8 simultaneous workers (throughput scaling: **${concurrency8Scale}** at 8 workers).
-- **Rate Limit Boundary**: Submitting 16 concurrent requests trips the Telegram Cloud Management API rate limiter, returning:
-  \`\`\`json
-  { "ok": false, "error_type": "RATE_LIMITED", "parameters": { "retry_after": 7 } }
-  \`\`\`
-- **Operational Takeaway**: The 16-call limit reflects management endpoint throttling (\`/manage/run\`), not the underlying serverless execution concurrency capacity for production webhooks/handlers.
+${concurrencyDetailSection}
 
 ### 6. Volatile Cache (\`sdk/cache\`)
 ${cacheDetailSection}
@@ -590,6 +1235,9 @@ ${kvDetailSection}
 
 ### 8. Background Tasks & Schedules (\`tasks/\` & \`sdk/tasks\`)
 ${tasksDetailSection}
+
+### 9. Sandbox, \`/manage/run\`, Logging & Outbound \`fetch\` Limits
+${sandboxDetailSection}
 
 ---
 

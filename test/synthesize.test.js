@@ -172,7 +172,7 @@ test('synthesize-report handles single-phase runs cleanly with accurate per-row 
       assert.match(md, /\*\*Synchronous CPU Time\*\* \| ~3005\.6 ms.*\| Oct 9 baseline \(v0\.2\.0\) \|/);
       assert.match(md, /\*\*Volatile Cache \(`sdk\/cache`\)\*\* \|.*\| not measured \|/);
       assert.match(md, /\*\*Persistent KV \(`sdk\/kv`\)\*\* \|.*\| not measured \|/);
-      assert.match(md, /\*\*Background Tasks \(`tasks\/`\)\*\* \| 255 MiB pass \/ 256 MiB fail; ~12000\.4 ms CPU.*\| live \(v0\.3\.0\) \|/);
+      assert.match(md, /\*\*Background Tasks \(`tasks\/`\)\*\* \| 255 MiB pass \/ 256 MiB fail; ~12000\.4 ms \(~12\.0 s\) CPU.*\| live \(v0\.3\.0\) \|/);
       // Live nested GET /manage/tasks queue counters & object schedules count
       assert.match(md, /pending=4, running=2/);
       assert.match(md, /`pending: 4`, `running: 2`, schedules: 1, `in_sync: true`/);
@@ -284,10 +284,159 @@ test('synthesize-report survives unexpected or error-shaped live platform payloa
     assert.equal(md.includes('NaN'), false, 'Synthesized report must not contain NaN');
     assert.equal(md.includes('undefined/undefined'), false, 'Synthesized report must not contain undefined/undefined');
     assert.equal(md.includes('[object Object]'), false, 'Synthesized report must not contain [object Object]');
-    assert.match(md, /consistent: error \(INVALID_JSON\)/);
+    assert.match(md, /consistent: error \(INVALID_JSON: HTTP 502\)/);
     assert.match(md, /Failed \(RPC timeout\)/);
     assert.match(md, /pending=unknown, running=unknown/);
     assert.match(md, /direct `tasks\/\*` run unsupported \(Tasks direct run disabled\)/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('synthesize-report fixes all Part A live v0.3.0 regressions (ArrayBuffer, 1.0s CPU, Concurrency Section 5, Wall timer root cause)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-summary-parta-'));
+  const out = join(dir, 'report.md');
+  try {
+    await writeFile(join(dir, 'probes.jsonl'), [
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'buffer', mib: 127 }, ok: true, serverMs: 76.5 }),
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'buffer', mib: 128 }, ok: false, serverMs: 34.8, error: 'Terminated: Memory limit exceeded', errorType: 'CODE_RUN_FAILED' }),
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'binary', bytes: 1073741824, touch: 'fill' }, ok: false, serverMs: 8.85, error: 'Terminated: Memory limit exceeded', errorType: 'CODE_RUN_FAILED' }),
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'binary', bytes: 8589934592, touch: 'edges' }, ok: false, serverMs: 7.47, error: 'Terminated: Memory limit exceeded', errorType: 'CODE_RUN_FAILED' }),
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'cpu', iterations: 500_000_000, phase: 'boundary' }, ok: true, serverMs: 749.7 }),
+      JSON.stringify({ cliVersion: '0.3.0', module: 'endpoints/capacityProbe', input: { kind: 'cpu', iterations: 1_000_000_000, phase: 'boundary' }, ok: false, serverMs: 1003.7, error: 'Terminated: CPU timer exceeded', errorType: 'CODE_RUN_FAILED' }),
+    ].join('\n') + '\n');
+
+    await writeFile(join(dir, 'parallel.json'), JSON.stringify([
+      { concurrency: 1, trial: 1, wallMs: 968.7, results: [{ ok: true, httpStatus: 200, serverMs: 370.7, cliVersion: '0.3.0' }] },
+      { concurrency: 1, trial: 2, wallMs: 591.0, results: [{ ok: true, httpStatus: 200, serverMs: 379.2, cliVersion: '0.3.0' }] },
+      { concurrency: 1, trial: 3, wallMs: 579.5, results: [{ ok: true, httpStatus: 200, serverMs: 367.4, cliVersion: '0.3.0' }] },
+      { concurrency: 8, trial: 1, wallMs: 2178.8, results: Array.from({ length: 8 }, (_, job) => ({ ok: true, httpStatus: 200, serverMs: 370, input: { job }, cliVersion: '0.3.0' })) },
+      { concurrency: 8, trial: 2, wallMs: 1424.4, results: Array.from({ length: 8 }, (_, job) => ({ ok: true, httpStatus: 200, serverMs: 370, input: { job }, cliVersion: '0.3.0' })) },
+      { concurrency: 8, trial: 3, wallMs: 687.7, results: Array.from({ length: 8 }, (_, job) => ({ ok: true, httpStatus: 200, serverMs: 370, input: { job }, cliVersion: '0.3.0' })) },
+      {
+        concurrency: 16,
+        trial: 1,
+        wallMs: 3316.8,
+        results: Array.from({ length: 16 }, (_, job) => (job === 6
+          ? { ok: false, httpStatus: 400, serverMs: 3100.7, error: 'Script execution failed', errorType: 'CODE_RUN_FAILED', parameters: { time: 3.1007 }, input: { job }, cliVersion: '0.3.0' }
+          : { ok: true, httpStatus: 200, serverMs: 370, input: { job }, cliVersion: '0.3.0' })),
+      },
+    ]));
+
+    await writeFile(join(dir, 'cache-limits.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      boundaries: { keySize: { passed128: true, passed129: false }, valueSize: { largestPassingAsciiBytes: 65536, smallestFailingAsciiBytes: 65537, encodingCheck: { unit: 'utf8-bytes' } }, ttl: { passed0: false, passed2592000: true, passed2592001: false }, getManyCount: { passed100: true, passed101: false }, ops: { ok: true } },
+      canary: { attempts: 3, hits: 3, matches: 3, persistent: true },
+      getManyPayload: { limitHit: true, largestPassingKeys: 31, largestPassingCombinedBytes: 2032474, smallestFailingKeys: 32, error: { type: 'CODE_RUN_FAILED', message: 'Terminated: Wall timer exceeded', parameters: { time: 3.0013 } } },
+      eviction: { limitConfirmed: false, evictionObserved: false, stoppedReason: 'size-cap', maxMiBCap: 16, maxSecondsCap: 120, ttlSeconds: 300, elapsedSeconds: 23.82, keysWritten: 256, totalValueJsonBytes: 16777216 },
+    }));
+
+    await writeFile(join(dir, 'kv-limits.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      boundaries: { keySize: { passed128: true, passed129: false }, valueSize: { largestPassingAsciiBytes: 65536, smallestFailingAsciiBytes: 65537, encodingCheck: { unit: 'utf8-bytes' } }, getManyCount: { passed100: true, passed101: false }, listLimit: { passed1000: true, passed1001: false }, entriesLimit: { passed100: true, passed101: false }, ops: { ok: true } },
+      entriesPageProbe: { ok: false, error: { type: 'CODE_RUN_FAILED', message: 'Terminated: Wall timer exceeded', parameters: { time: 3.0010 } } },
+      getManyPayload: { limitHit: true, largestPassingKeys: 31, largestPassingCombinedBytes: 2032474, smallestFailingKeys: 32, error: { type: 'CODE_RUN_FAILED', message: 'Terminated: Wall timer exceeded', parameters: { time: 3.0012 } } },
+      storage: { limitConfirmed: true, stoppedReason: 'kv_storage', keysWritten: 1044, totalKeyBytes: 30161, totalValueJsonBytes: 67063824, totalCombinedBytes: 67093985, ambiguousBatches: 0 },
+      rateLimits: { consistent: { ok: true, succeeded: 100, attempts: 100 }, list: { ok: true, succeeded: 100, attempts: 100 }, entries: { ok: true, succeeded: 2, rateLimited: true, retryAfter: 1, crossBucket: { consistent: { ok: true }, list: { ok: true } } } },
+    }));
+
+    await execFileAsync(process.execPath, ['experiments/synthesize-report.mjs', '--reports-dir', dir, '--output', out]);
+    const md = await readFile(out, 'utf8');
+
+    // A1a: Must NOT fabricate 6.0 GiB / 8.0 GiB live ArrayBuffer numbers
+    assert.equal(/\| \*\*ArrayBuffer & Wasm Memory\*\* \| 6\.0 GiB fill/.test(md), false);
+    assert.match(md, /127 MiB pass \/ 128 MiB fail \(1 MiB Uint8Array chunks\)/);
+    assert.match(md, /0\/2 passed/);
+
+    // A1b: Dynamic (~1.0 s) CPU and live 500M throughput (no hardcoded ~3.0 s or ~1,366 ms)
+    assert.match(md, /~1003\.7 ms \(~1\.0 s\)/);
+    assert.equal(md.includes('~1003.7 ms (~3.0 s)'), false);
+    assert.equal(md.includes('~1,366 ms'), false);
+    assert.match(md, /500,000,000.*749\.7 ms/);
+
+    // A1c: Dynamic Section 5 reporting 0/16 HTTP 429 and job 6 non-429 failure (no hardcoded retry_after: 7 JSON block)
+    assert.equal(md.includes('"retry_after": 7'), false);
+    assert.match(md, /0\/16 HTTP 429; 1\/16 failed \(job 6: CODE_RUN_FAILED: Script execution failed \(3\.101 s\)\)/);
+    assert.match(md, /`16× job 6`: `CODE_RUN_FAILED: Script execution failed \(3\.101 s\)`/);
+
+    // A1d: Wall timer root cause & timing visible in Cache and KV sections
+    assert.match(md, /CODE_RUN_FAILED: Terminated: Wall timer exceeded \(3\.001 s\)/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('synthesize-report renders all new Part B artifacts (buffer-limits, sqlite-limits, manage-ratelimit, sandbox-limits)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-summary-partb-'));
+  const out = join(dir, 'report.md');
+  try {
+    await writeFile(join(dir, 'buffer-limits.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      arrayBuffer: {
+        fill: { largestPassingBytes: 127 * 1024 * 1024, smallestFailingBytes: 128 * 1024 * 1024, error: { message: 'Terminated: Memory limit exceeded' } },
+        edges: { largestPassingBytes: 127 * 1024 * 1024, smallestFailingBytes: 128 * 1024 * 1024, error: { message: 'Terminated: Memory limit exceeded' } },
+      },
+      wasmMemory: { available: true, largestPassingPages: 2032, largestPassingBytes: 2032 * 65536, smallestFailingPages: 2033, smallestFailingBytes: 2033 * 65536, limitConfirmed: true, fillAtLow: { ok: true }, growAtLow: { ok: true }, growAtHigh: { ok: false } },
+    }));
+    await writeFile(join(dir, 'sqlite-limits.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      accounting: { ok: true, tableCount: 9, indexCount: 15, totalRows: 42, totalApproxDataBytes: 12_288, allExact: true },
+      variables: { largestPassingCount: 32766, smallestFailingCount: 32767, limitConfirmed: true, error: { message: 'too many SQL variables' } },
+      allBytes: { largestPassingRows: 31, largestPassingBytes: 31 * 65536, smallestFailingRows: 32, smallestFailingApproxBytes: 32 * 65536, limitConfirmed: true, error: { type: 'CODE_RUN_FAILED', message: 'Terminated: Wall timer exceeded', parameters: { time: 3.001 } } },
+      allRows: { largestPassingRows: 100000, smallestFailingRows: 250000, limitConfirmed: true, error: { message: 'Terminated: CPU timer exceeded' } },
+      cellSizeExpr: { blob: { largestPassingBytes: 64 * 1024 * 1024, smallestFailingBytes: 100 * 1024 * 1024, limitConfirmed: true }, text: { largestPassingBytes: 64 * 1024 * 1024, smallestFailingBytes: 100 * 1024 * 1024, limitConfirmed: true } },
+      cellSizeTable: { blob: { largestPassingBytes: 32 * 1024 * 1024, smallestFailingBytes: 64 * 1024 * 1024, limitConfirmed: true }, text: { largestPassingBytes: 32 * 1024 * 1024, smallestFailingBytes: 64 * 1024 * 1024, limitConfirmed: true } },
+      quota: { maximumPayloadBytes: 133038080, storedMiB: 126.875 },
+    }));
+    await writeFile(join(dir, 'manage-ratelimit.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      rateLimited: true,
+      firstRateLimitConcurrency: 32,
+      retryAfter: 5,
+      totalNoopSent: 80,
+      totalNoopSucceeded: 68,
+      first429Error: { type: 'RATE_LIMITED', message: 'Too many requests' },
+      concurrentTrials: [{ concurrency: 16, okCount: 16, http429Count: 0, otherFailureCount: 0 }, { concurrency: 32, okCount: 20, http429Count: 12, otherFailureCount: 0 }],
+    }));
+    await writeFile(join(dir, 'sandbox-limits.json'), JSON.stringify({
+      cliVersion: '0.3.0',
+      wallClock: {
+        limitConfirmed: true,
+        terminationMs: 3001.5,
+        sdkIo: { op: 'cache-get', passCheck: { ok: true, serverMs: 1505.2, calls: 850, clockAdvanced: true, clockFrozenAcrossAwait: false }, ceilingCheck: { wallTimerExceeded: true, serverMs: 3001.5 } },
+        fetchDelay: { host: 'https://httpbun.com', pass2s: { ok: true, serverMs: 2120.4 }, ceiling5s: { wallTimerExceeded: true, serverMs: 3001.8 }, wallLimitConfirmed: true, terminationMs: 3001.8 },
+      },
+      manageRunPayloads: {
+        argsSize: { largestPassingBytes: 1024 * 1024, smallestFailingBytes: 2 * 1024 * 1024, limitConfirmed: true, failHttpStatus: 413 },
+        sourcesSize: { largestPassingBytes: 512 * 1024, smallestFailingBytes: 1024 * 1024, limitConfirmed: true, failHttpStatus: 413 },
+        returnSize: { largestPassingBytes: 2 * 1024 * 1024, smallestFailingBytes: 4 * 1024 * 1024, limitConfirmed: true, wallTimerExceeded: true },
+      },
+      consoleLogs: {
+        singleLine: { truncated: true, truncatedAtChars: 4096, maxCapturedChars: 4096 },
+        entryCount: { capObserved: true, maxCapturedEntries: 500 },
+        totalBytes: { capObserved: true, maxCapturedBytes: 65536 },
+      },
+      outboundFetch: {
+        activeBase: 'https://httpbun.com',
+        ssrf: { results: [{ url: 'http://127.0.0.1/', blocked: true, error: { message: 'Private IP blocked' } }] },
+        redirects: { tested: true, host: 'https://httpbun.com', largestPassingHops: 20, smallestFailingHops: 21, failOutcomeClass: 'platform_rejection', error: { message: 'Too many redirects' } },
+        burst: { target: 'https://httpbun.com/status/200', largestCleanBurst: 20, failOutcomeClass: 'wall_timer_exceeded', runs: [{ requested: 20, succeeded: 20, attempted: 20, outcomeClass: 'ok' }, { requested: 50, succeeded: 0, attempted: 0, outcomeClass: 'wall_timer_exceeded' }] },
+        requestBody: { tested: true, largestPassingBytes: 1024 * 1024, smallestFailingBytes: 2 * 1024 * 1024, failOutcomeClass: 'upstream_http_error', failHttpStatus: 413 },
+      },
+    }));
+
+    await execFileAsync(process.execPath, ['experiments/synthesize-report.mjs', '--reports-dir', dir, '--output', out]);
+    const md = await readFile(out, 'utf8');
+    assert.match(md, /Wasm 2,032 pages \(127\.0 MiB\) pass \/ 2,033 fail/);
+    assert.match(md, /~3001\.5 ms \(~3\.0 s\)/);
+    assert.match(md, /32,766.*bind params pass \/ \*\*32,767\*\* fail/);
+    assert.match(md, /9 tables.*15 indexes.*42 rows/);
+    assert.match(md, /noop \/manage\/run 429 at 32/);
+    assert.match(md, /truncated via `M` wire key at \*\*4,096 chars\*\*/);
+    assert.match(md, /\*\*`upstream_http_error`\*\* \(remote HTTP 413/);
+    assert.match(md, /`wall_timer_exceeded`/);
+    assert.equal(md.includes('NaN'), false);
+    assert.equal(md.includes('[object Object]'), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -471,13 +471,14 @@ test('kv probe measures entries page cap, kv_storage accounting, overwrite-full,
   const rlKv = createMemoryStore({ errorName: 'KvError', rateLimitAfter: 2, sharedRateLimitBucket: true });
   const runRl = await probeWithSdk({ db: {}, kv: rlKv });
   assertJsonSerializable(await runRl({ kind: 'kv', action: 'rl-setup', prefix, ttl: 120 }), 'kv rl-setup');
-  const rl = await runRl({ kind: 'kv', action: 'ratelimit', prefix, mode: 'consistent', attempts: 10, budgetMs: 15_000 });
+  const rl = await runRl({ kind: 'kv', action: 'ratelimit', prefix, mode: 'consistent', attempts: 10, budgetMs: 1_800 });
   assertJsonSerializable(rl, 'kv ratelimit');
   assert.equal(rl.succeeded, 2);
   assert.equal(rl.rateLimited, true);
   assert.equal(rl.retryAfter, 5);
   assert.equal(rl.crossBucket.list.rateLimited, true);
   assert.equal(rl.crossBucket.entries.rateLimited, true);
+  await assert.rejects(() => runRl({ kind: 'kv', action: 'ratelimit', prefix, mode: 'consistent', attempts: 10, budgetMs: 15_000 }));
   assertJsonSerializable(await runRl({ kind: 'kv', action: 'rl-teardown', prefix }), 'kv rl-teardown');
   assert.equal(rlKv.map.size, 0);
 
@@ -653,4 +654,260 @@ test('runtime sanitizes BigInt, circular refs, shared DAG refs, undefined cursor
   assert.equal(ctxBigParsed.ctxTask.enqueued_at, '1700000000');
   assert.deepEqual(ctxBigParsed.ctxTask.meta, { tag: 'shared', limitBytes: '9007199254740993' });
   assert.deepEqual(ctxBigParsed.ctxTask.alias, { tag: 'shared', limitBytes: '9007199254740993' });
+});
+
+test('runtime clockFrozenAcrossAwait guard stops ratelimit, op-limit, and safe wall-clock cleanly when Date.now() stays frozen', async () => {
+  const prefix = '__tg_probe_112233445566:';
+  const frozenNow = () => 1700000000000;
+  let kvCalls = 0;
+  let cacheCalls = 0;
+  const mockKv = {
+    async get() { kvCalls++; return { ok: 1 }; },
+    async set() { kvCalls++; return true; },
+    async delete() { return true; },
+    async list() { kvCalls++; return { keys: [], cursor: null }; },
+    async entries() { kvCalls++; return { entries: [], cursor: null }; },
+  };
+  const mockCache = {
+    async get() { cacheCalls++; return null; },
+    async set() { cacheCalls++; return true; },
+    async delete() { return true; },
+  };
+  const ctx = vm.createContext({ __now: frozenNow });
+  vm.runInContext('Date.now = __now;', ctx);
+  const sdkMod = new vm.SyntheticModule(['db', 'kv', 'cache'], function () {
+    this.setExport('db', {});
+    this.setExport('kv', mockKv);
+    this.setExport('cache', mockCache);
+  }, { context: ctx });
+  const mod = new vm.SourceTextModule(source, { context: ctx });
+  await mod.link(() => sdkMod);
+  await mod.evaluate();
+  const run = mod.namespace.default;
+
+  const rl = await run({ kind: 'kv', action: 'ratelimit', prefix, mode: 'consistent', attempts: 500, budgetMs: 1_800, frozenCapCalls: 80 });
+  assertJsonSerializable(rl, 'frozen ratelimit');
+  assert.equal(rl.clockFrozenAcrossAwait, true);
+  assert.equal(rl.stoppedByFrozenClock, true);
+  assert.equal(rl.succeeded, 80);
+
+  const op = await run({ kind: 'kv', action: 'op-limit', prefix, op: 'get', maxOps: 500, concurrency: 10, budgetMs: 1_800, frozenCapCalls: 70 });
+  assertJsonSerializable(op, 'frozen op-limit');
+  assert.equal(op.clockFrozenAcrossAwait, true);
+  assert.equal(op.stoppedByFrozenClock, true);
+  assert.equal(op.succeeded, 70);
+
+  const wcSafe = await run({ kind: 'wall-clock', mode: 'sdk-io', op: 'cache-get', prefix, targetMs: 1_500, maxCalls: 1000, allowFrozenToWallLimit: false, frozenCapCalls: 60 });
+  assertJsonSerializable(wcSafe, 'frozen wall-clock safe');
+  assert.equal(wcSafe.clockFrozenAcrossAwait, true);
+  assert.equal(wcSafe.stoppedReason, 'clock-frozen-cap');
+  assert.equal(wcSafe.calls, 60);
+
+  const wcCeiling = await run({ kind: 'wall-clock', mode: 'sdk-io', op: 'cache-get', prefix, targetMs: 5_000, maxCalls: 120, allowFrozenToWallLimit: true, frozenCapCalls: 60 });
+  assertJsonSerializable(wcCeiling, 'frozen wall-clock ceiling');
+  assert.equal(wcCeiling.stoppedReason, 'max-calls');
+  assert.equal(wcCeiling.calls, 120);
+  assert.ok(kvCalls > 0 && cacheCalls > 0);
+});
+
+test('runtime get-many-var, entries subPrefix, wasm-memory, and op-limit verify boundaries and clean up scratch keys', async () => {
+  const prefix = '__tg_probe_aabbccddeeff:';
+  const kv = createMemoryStore({ errorName: 'KvError' });
+  const cache = createMemoryStore({ errorName: 'CacheError' });
+  const run = await probeWithSdk({ db: {}, kv, cache });
+
+  await run({ kind: 'kv', action: 'fill', prefix, keyPrefix: 's_', startIndex: 0, count: 4, jsonBytes: 128, ttl: 600 });
+  await run({ kind: 'kv', action: 'fill', prefix, keyPrefix: 'e_', startIndex: 0, count: 3, jsonBytes: 64, ttl: 600 });
+
+  const epSub = await run({ kind: 'kv', action: 'entries-page-probe', prefix, subPrefix: 'e_', limit: 100 });
+  assertJsonSerializable(epSub, 'entries subPrefix e_');
+  assert.equal(epSub.ok, true);
+  assert.equal(epSub.returnedEntries, 3);
+  assert.equal(epSub.subPrefix, 'e_');
+
+  const gmv = await run({
+    kind: 'kv',
+    action: 'get-many-var',
+    prefix,
+    baseKeyPrefix: 's_',
+    baseCount: 4,
+    varSuffix: 'p_var',
+    varJsonBytes: 256,
+    ttl: 600,
+  });
+  assertJsonSerializable(gmv, 'get-many-var');
+  assert.equal(gmv.ok, true);
+  assert.equal(gmv.requestedKeys, 5);
+  assert.equal(gmv.hits, 5);
+  assert.equal(gmv.totalValueJsonBytes, 4 * 128 + 256);
+
+  const opCache = await run({ kind: 'cache', action: 'op-limit', prefix, op: 'set', maxOps: 30, concurrency: 5, budgetMs: 1_800 });
+  assertJsonSerializable(opCache, 'cache op-limit');
+  assert.equal(opCache.ok, true);
+  assert.equal(opCache.succeeded, 30);
+  assert.equal(cache.map.size, 0, 'op-limit must delete its scratch key in finally');
+
+  const wasmInit = await run({ kind: 'wasm-memory', pages: 4, mode: 'initial', touch: 'fill' });
+  assertJsonSerializable(wasmInit, 'wasm-memory initial fill');
+  assert.equal(wasmInit.ok, true);
+  assert.equal(wasmInit.actualByteLength, 4 * 65_536);
+  assert.equal(wasmInit.verifiedPages, 64);
+
+  const wasmGrow = await run({ kind: 'wasm-memory', pages: 4, mode: 'grow', touch: 'edges' });
+  assertJsonSerializable(wasmGrow, 'wasm-memory grow edges');
+  assert.equal(wasmGrow.ok, true);
+  assert.equal(wasmGrow.actualByteLength, 4 * 65_536);
+});
+
+test('runtime sql-accounting handles DDL fallback on oversized row errors and sql-limits verifies variables, all-rows, all-bytes, and cell sizes', async () => {
+  const statements = [];
+  const mockDb = {
+    async all(sql, params) {
+      statements.push({ method: 'all', sql, params });
+      if (sql.includes('sqlite_schema')) {
+        return [
+          { name: 'small_tbl', type: 'table', sql: 'CREATE TABLE small_tbl (id INTEGER PRIMARY KEY, body TEXT)' },
+          { name: 'huge_row_tbl', type: 'table', sql: 'CREATE TABLE "huge_row_tbl" ("id" INTEGER, "blob_col" BLOB, PRIMARY KEY ("id"))' },
+          { name: 'idx_small', type: 'index', sql: 'CREATE INDEX idx_small ON small_tbl(id)' },
+          { name: '__tg_probe_123456789abc', type: 'table', sql: 'CREATE TABLE "__tg_probe_123456789abc" (id INTEGER, payload BLOB)' },
+        ];
+      }
+      if (sql.includes('SELECT n FROM r')) {
+        return Array.from({ length: params[':rows'] }, (_, i) => ({ n: i + 1 }));
+      }
+      if (sql.includes('randomblob(:sz)')) {
+        const isText = sql.includes('hex(');
+        return Array.from({ length: params[':rows'] }, (_, i) => ({
+          n: i + 1,
+          payload: isText ? 'a'.repeat(params[':sz'] * 2) : new Uint8Array(params[':sz']),
+        }));
+      }
+      return [];
+    },
+    async get(sql, params) {
+      statements.push({ method: 'get', sql, params });
+      if (sql === 'SELECT count(*) AS rows FROM "small_tbl"') return { rows: 2 };
+      if (sql === 'SELECT * FROM "small_tbl" LIMIT 1') return { id: 1, body: 'hi' };
+      if (sql.includes('FROM "small_tbl"') && sql.includes('dataBytes')) return { dataBytes: 120 };
+      if (sql === 'SELECT count(*) AS rows FROM "huge_row_tbl"') return { rows: 1 };
+      if (sql === 'SELECT * FROM "huge_row_tbl" LIMIT 1') throw new Error('Row too big for IPC');
+      if (sql.includes('FROM "huge_row_tbl"') && sql.includes('dataBytes')) return { dataBytes: 3_000_000 };
+      if (sql.startsWith('SELECT 1 AS ok WHERE 0 IN')) {
+        if (Object.keys(params).length > 999) throw new Error('too many SQL variables');
+        return null;
+      }
+      if (sql.includes('SELECT length(randomblob(:sz))')) return { len: params[':sz'] };
+      if (sql.includes('SELECT length(hex(randomblob(:sz)))')) return { len: params[':sz'] * 2 };
+      if (sql.includes('SELECT length(payload) AS len')) return { len: 4096, colType: 'blob' };
+      return null;
+    },
+    async run(sql, params) {
+      statements.push({ method: 'run', sql, params });
+      return { rowsAffected: 1 };
+    },
+  };
+  const run = await probeWithSdk({ db: mockDb });
+
+  const acct = assertJsonSerializable(await run({ kind: 'sql-accounting', budgetMs: 1_800 }), 'sql-accounting');
+  assert.equal(acct.tableCount, 2);
+  assert.equal(acct.indexCount, 1);
+  assert.deepEqual(acct.probeTables, ['__tg_probe_123456789abc']);
+  assert.equal(acct.totalRows, 3);
+  assert.equal(acct.totalApproxDataBytes, 3_000_120);
+  assert.equal(acct.tables.find(t => t.name === 'huge_row_tbl').columnSource, 'ddl-fallback');
+
+  const vOk = await run({ kind: 'sql-limits', action: 'variables', count: 500 });
+  const vFail = await run({ kind: 'sql-limits', action: 'variables', count: 1000 });
+  assertJsonSerializable(vOk, 'sql variables ok');
+  assertJsonSerializable(vFail, 'sql variables fail');
+  assert.equal(vOk.ok, true);
+  assert.equal(vFail.ok, false);
+  assert.match(vFail.error.message, /too many SQL variables/);
+
+  const ar = await run({ kind: 'sql-limits', action: 'all-rows', rows: 25 });
+  assertJsonSerializable(ar, 'sql all-rows');
+  assert.equal(ar.rowsReturned, 25);
+
+  const ab = await run({ kind: 'sql-limits', action: 'all-bytes', mode: 'blob', rows: 4, cellBytes: 1024 });
+  assertJsonSerializable(ab, 'sql all-bytes blob');
+  assert.equal(ab.totalPayloadBytes, 4096);
+
+  const ce = await run({ kind: 'sql-limits', action: 'cell-size-expr', type: 'text', bytes: 2048 });
+  assertJsonSerializable(ce, 'sql cell-size-expr');
+  assert.equal(ce.ok, true);
+  assert.equal(ce.measuredBytes, 2048);
+
+  const ct = await run({ kind: 'sql-limits', action: 'cell-size-table', table: '__tg_probe_123456789abc', type: 'blob', bytes: 4096 });
+  assertJsonSerializable(ct, 'sql cell-size-table');
+  assert.equal(ct.ok, true);
+  const lastRun = statements.filter(s => s.method === 'run').pop();
+  assert.equal(lastRun.sql, 'DELETE FROM "__tg_probe_123456789abc"');
+});
+
+test('runtime sandbox actions (noop, echo-size, return-size, console-probe, fetch-probe) enforce validation and separate platform vs HTTP errors', async () => {
+  const logged = [];
+  const mockFetch = async (url, opts = {}) => {
+    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://169.254.169.254')) {
+      throw new Error('Private IP blocked');
+    }
+    if (url.includes('/too-many')) {
+      throw new Error('Too many redirects');
+    }
+    if (url.includes('/post-413')) {
+      return { status: 413, ok: false, url, async text() { return 'Payload Too Large'; } };
+    }
+    return { status: 200, ok: true, url, async text() { return `ok:${opts.method ?? 'GET'}`; } };
+  };
+  const ctx = vm.createContext({
+    console: { log: (...args) => logged.push(args.join(' ')) },
+  });
+  const sdkMod = new vm.SyntheticModule(['db', 'fetch'], function () {
+    this.setExport('db', {});
+    this.setExport('fetch', mockFetch);
+  }, { context: ctx });
+  const mod = new vm.SourceTextModule(source, { context: ctx });
+  await mod.link(() => sdkMod);
+  await mod.evaluate();
+  const run = mod.namespace.default;
+
+  assertJsonSerializable(await run({ kind: 'noop' }), 'noop');
+  const echo = await run({ kind: 'echo-size', payload: 'hello' });
+  assertJsonSerializable(echo, 'echo-size');
+  assert.equal(echo.payloadUtf8Bytes, 5);
+
+  const ret = await run({ kind: 'return-size', bytes: 64 });
+  assertJsonSerializable(ret, 'return-size');
+  assert.equal(Buffer.byteLength(JSON.stringify(ret), 'utf8'), 64);
+
+  const cl = await run({ kind: 'console-probe', mode: 'entry-count', count: 3 });
+  assertJsonSerializable(cl, 'console-probe');
+  assert.equal(logged.length, 3);
+
+  const fOk = await run({ kind: 'fetch-probe', action: 'single', url: 'https://example.com/get', method: 'GET' });
+  assertJsonSerializable(fOk, 'fetch single ok');
+  assert.equal(fOk.ok, true);
+  assert.equal(fOk.platformRejection, false);
+
+  const f413 = await run({ kind: 'fetch-probe', action: 'single', url: 'https://example.com/post-413', method: 'POST', bodyBytes: 128 });
+  assertJsonSerializable(f413, 'fetch single 413');
+  assert.equal(f413.ok, false);
+  assert.equal(f413.httpStatus, 413);
+  assert.equal(f413.platformRejection, false);
+
+  const fRej = await run({ kind: 'fetch-probe', action: 'single', url: 'https://example.com/too-many', method: 'GET' });
+  assertJsonSerializable(fRej, 'fetch single platform error');
+  assert.equal(fRej.ok, false);
+  assert.equal(fRej.platformRejection, true);
+
+  const ssrf = await run({ kind: 'fetch-probe', action: 'ssrf-check' });
+  assertJsonSerializable(ssrf, 'fetch ssrf-check');
+  assert.equal(ssrf.results.every(r => r.blocked), true);
+
+  const burst = await run({ kind: 'fetch-probe', action: 'burst', url: 'https://example.com/get', count: 6, concurrency: 3, budgetMs: 1_800 });
+  assertJsonSerializable(burst, 'fetch burst');
+  assert.equal(burst.ok, true);
+  assert.equal(burst.succeeded, 6);
+
+  // Reject non-https URL on single/burst
+  await assert.rejects(() => run({ kind: 'fetch-probe', action: 'single', url: 'http://example.com/get' }));
 });

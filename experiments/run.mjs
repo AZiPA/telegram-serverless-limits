@@ -31,11 +31,30 @@ function storageFull(result) {
 function shouldHalveBatch(result) {
   if (result.ok) return false;
   const text = `${result.errorType ?? ''} ${result.error ?? ''}`;
-  if (/CPU timer exceeded/i.test(text)) return true;
+  if (/(?:CPU|Wall) timer exceeded/i.test(text)) return true;
   if (/TimeoutError|AbortError|timed out|fetch failed|ETIMEDOUT|ECONNRESET/i.test(text)) return true;
   if (Number.isFinite(result.httpStatus) && result.httpStatus >= 500) return true;
   if (result.httpStatus === 413 || /payload|too large|body.*limit/i.test(text)) return true;
   return false;
+}
+
+function isWallTimerError(result) {
+  if (!result || result.ok) return false;
+  return /Wall timer exceeded/i.test(`${result.error ?? ''} ${result.rawEnvelope?.description ?? ''}`);
+}
+
+function classifyFetchOutcome(res) {
+  if (!res) return 'error';
+  if (isWallTimerError(res)) return 'wall_timer_exceeded';
+  if (!res.ok) return 'platform_rejection';
+  const val = res.value;
+  if (!val) return 'error';
+  if (val.platformRejection || (val.platformErrorCount ?? 0) > 0) return 'platform_rejection';
+  if (val.ok === true) return 'ok';
+  if (Number.isFinite(val.httpStatus) && (val.httpStatus < 200 || val.httpStatus >= 300)) {
+    return 'upstream_http_error';
+  }
+  return 'error';
 }
 
 function okValue(res) {
@@ -182,18 +201,29 @@ export async function runPhase(
     assert.equal(state.appId, await probeAppId(), 'KV probe belongs to another bot');
     const mainCount = Math.max(state.keysWritten ?? 0, state.highWaterMainKeys ?? 0);
     const refinedCount = Math.max(state.refinedKeysWritten ?? 0, state.highWaterRefinedKeys ?? 0);
+    const entriesCount = state.highWaterEntriesKeys ?? 0;
+    const payloadCount = state.highWaterPayloadKeys ?? 0;
+    const extraSuffixes = [];
+    if (state.sentinelCreated) extraSuffixes.push('s_small');
+    if (state.varKeyCreated) extraSuffixes.push('p_var');
 
-    if (mainCount > 0 || state.sentinelCreated) {
+    if (mainCount > 0 || extraSuffixes.length > 0) {
       await deleteRangeAdaptive(
         'kv',
         state.prefix,
         's_',
         mainCount,
-        state.sentinelCreated ? ['s_small'] : [],
+        extraSuffixes,
       );
     }
     if (refinedCount > 0) {
       await deleteRangeAdaptive('kv', state.prefix, 'r_', refinedCount);
+    }
+    if (entriesCount > 0) {
+      await deleteRangeAdaptive('kv', state.prefix, 'e_', entriesCount);
+    }
+    if (payloadCount > 0) {
+      await deleteRangeAdaptive('kv', state.prefix, 'p_', payloadCount);
     }
 
     // Sweep any remaining keys under the probe prefix (e.g. from ambiguous batches).
@@ -239,6 +269,22 @@ export async function runPhase(
     state.cleanedAt = state.cleaned ? new Date().toISOString() : null;
     await writeJson(kvStatePath, state);
     assert.ok(state.cleaned, 'KV probe key cleanup was not confirmed empty');
+  }
+
+  async function requestEntriesProbeWithRetry(input, maxRetries = 3) {
+    let lastRes = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await requestProbe(input);
+      printProbe(res);
+      lastRes = res;
+      if (res.ok && res.value?.rateLimited && attempt < maxRetries) {
+        const waitSec = clampedRetrySleepSeconds(res.value.retryAfter, 2);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+      return res;
+    }
+    return lastRes;
   }
 
   async function probeStoreBoundaries(kind, prefix) {
@@ -354,15 +400,16 @@ export async function runPhase(
     };
   }
 
-  async function probeGetManyPayload(kind, prefix, keyPrefix, availableKeys) {
+  async function probeGetManyPayload(kind, prefix, keyPrefix, availableKeys, { startIndex = 0 } = {}) {
     const maxCount = Math.min(100, availableKeys);
     if (maxCount <= 0) return null;
-    const full = await requestProbe({ kind, action: 'get-many-payload', prefix, keyPrefix, startIndex: 0, count: maxCount });
+    const full = await requestProbe({ kind, action: 'get-many-payload', prefix, keyPrefix, startIndex, count: maxCount });
     printProbe(full);
     if (full.ok && full.value?.ok) {
       return {
         limitHit: false,
         maxTestedKeys: maxCount,
+        startIndex,
         largestPassingKeys: maxCount,
         largestPassingHits: full.value.hits ?? 0,
         largestPassingCombinedBytes: full.value.totalCombinedBytes ?? 0,
@@ -377,7 +424,7 @@ export async function runPhase(
     let lastError = extractProbeError(full);
     while (high - low > 1) {
       const mid = low + Math.floor((high - low) / 2);
-      const res = await requestProbe({ kind, action: 'get-many-payload', prefix, keyPrefix, startIndex: 0, count: mid });
+      const res = await requestProbe({ kind, action: 'get-many-payload', prefix, keyPrefix, startIndex, count: mid });
       printProbe(res);
       if (res.ok && res.value?.ok) {
         low = mid;
@@ -390,6 +437,7 @@ export async function runPhase(
     return {
       limitHit: true,
       maxTestedKeys: maxCount,
+      startIndex,
       largestPassingKeys: low,
       largestPassingHits: best?.hits ?? 0,
       largestPassingCombinedBytes: best?.totalCombinedBytes ?? 0,
@@ -397,6 +445,503 @@ export async function runPhase(
       smallestFailingKeys: high,
       error: lastError,
     };
+  }
+
+  async function probeIpcByteVsCount(kind, prefix, ttlSeconds, { onHighWater = null } = {}) {
+    const targetKeys = 64;
+    const valueBytes = 32_768;
+    let written = 0;
+    let highWater = 0;
+    let fillError = null;
+    let storageFullEarly = false;
+
+    try {
+      let keysPerCall = 16;
+      while (written < targetKeys) {
+        const count = Math.min(keysPerCall, targetKeys - written);
+        highWater = Math.max(highWater, written + count);
+        if (onHighWater) await onHighWater(highWater);
+        const res = await requestProbe({
+          kind,
+          action: 'fill',
+          prefix,
+          keyPrefix: 'p_',
+          startIndex: written,
+          count,
+          jsonBytes: valueBytes,
+          ttl: ttlSeconds,
+        });
+        printProbe(res);
+        if (shouldHalveBatch(res)) {
+          if (keysPerCall > 1) {
+            keysPerCall = Math.max(1, Math.floor(keysPerCall / 2));
+            continue;
+          }
+          fillError = extractProbeError(res);
+          break;
+        }
+        const fillVal = okValue(res);
+        written += fillVal?.written ?? 0;
+        if (fillVal?.storageFull) {
+          storageFullEarly = true;
+          fillError = fillVal.error ?? extractProbeError(res);
+          break;
+        }
+        if (!fillVal || !fillVal.ok) {
+          fillError = extractProbeError(res);
+          break;
+        }
+      }
+
+      if (written < 32) {
+        return {
+          skipped: true,
+          reason: storageFullEarly ? 'kv_storage_full_early' : 'insufficient_keys_written',
+          valueBytes,
+          targetKeys,
+          keysWritten: written,
+          error: fillError,
+        };
+      }
+
+      const payloadResult = await probeGetManyPayload(kind, prefix, 'p_', written, { startIndex: 0 });
+      return {
+        skipped: false,
+        valueBytes,
+        targetKeys,
+        keysWritten: written,
+        ...(payloadResult ?? {}),
+      };
+    } finally {
+      if (highWater > 0) {
+        await deleteRangeAdaptive(kind, prefix, 'p_', highWater);
+      }
+    }
+  }
+
+  async function probeGetManyExactBytes(kind, prefix, baseKeyPrefix, baseStartIndex, baseCount, ttlSeconds) {
+    let low = 0;
+    let high = 65_536;
+    let best = null;
+    let lastError = null;
+    try {
+      const minRes = await requestProbe({
+        kind,
+        action: 'get-many-var',
+        prefix,
+        baseKeyPrefix,
+        baseStartIndex,
+        baseCount,
+        varSuffix: 'p_var',
+        varJsonBytes: 16,
+        ttl: ttlSeconds,
+      });
+      printProbe(minRes);
+      if (minRes.ok && minRes.value?.ok) {
+        low = 16;
+        best = minRes.value;
+      } else {
+        return {
+          baseCount,
+          baseKeyPrefix,
+          limitHit: true,
+          largestPassingVarBytes: 0,
+          smallestFailingVarBytes: 16,
+          largestPassingCombinedBytes: null,
+          largestPassingValueBytes: null,
+          error: extractProbeError(minRes),
+        };
+      }
+
+      const maxRes = await requestProbe({
+        kind,
+        action: 'get-many-var',
+        prefix,
+        baseKeyPrefix,
+        baseStartIndex,
+        baseCount,
+        varSuffix: 'p_var',
+        varJsonBytes: 65_536,
+        ttl: ttlSeconds,
+      });
+      printProbe(maxRes);
+      if (maxRes.ok && maxRes.value?.ok) {
+        return {
+          baseCount,
+          baseKeyPrefix,
+          limitHit: false,
+          largestPassingVarBytes: 65_536,
+          smallestFailingVarBytes: null,
+          largestPassingCombinedBytes: maxRes.value.totalCombinedBytes ?? null,
+          largestPassingValueBytes: maxRes.value.totalValueJsonBytes ?? null,
+          error: null,
+        };
+      }
+      lastError = extractProbeError(maxRes);
+
+      while (high - low > 64) {
+        const mid = low + Math.floor((high - low) / 2);
+        const res = await requestProbe({
+          kind,
+          action: 'get-many-var',
+          prefix,
+          baseKeyPrefix,
+          baseStartIndex,
+          baseCount,
+          varSuffix: 'p_var',
+          varJsonBytes: mid,
+          ttl: ttlSeconds,
+        });
+        printProbe(res);
+        if (res.ok && res.value?.ok) {
+          low = mid;
+          best = res.value;
+        } else {
+          high = mid;
+          lastError = extractProbeError(res);
+        }
+      }
+
+      return {
+        baseCount,
+        baseKeyPrefix,
+        limitHit: true,
+        granularityBytes: 64,
+        largestPassingVarBytes: low,
+        smallestFailingVarBytes: high,
+        largestPassingCombinedBytes: best?.totalCombinedBytes ?? null,
+        largestPassingValueBytes: best?.totalValueJsonBytes ?? null,
+        error: lastError,
+      };
+    } finally {
+      const cleanup = await requestProbe({
+        kind,
+        action: 'delete-range',
+        prefix,
+        keyPrefix: baseKeyPrefix,
+        startIndex: 0,
+        count: 0,
+        extraSuffixes: ['p_var'],
+      });
+      printProbe(cleanup);
+    }
+  }
+
+  async function probeWallClock({ moduleName = 'endpoints/capacityProbe', ctx = {}, timeoutMs = 45_000, escalateBeyond5s = false } = {}) {
+    const prefix = `__tg_probe_${randomBytes(6).toString('hex')}:`;
+    const runOpts = { moduleName, ctx, timeoutMs };
+
+    let chosenOp = 'cache-get';
+    let passCheck = await requestProbe(
+      { kind: 'wall-clock', mode: 'sdk-io', op: chosenOp, prefix, targetMs: 1_500, maxCalls: 5_000, allowFrozenToWallLimit: false, frozenCapCalls: 250 },
+      runOpts,
+    );
+    printProbe(passCheck);
+    if (!passCheck.ok || passCheck.value?.ok === false) {
+      chosenOp = 'db-select';
+      passCheck = await requestProbe(
+        { kind: 'wall-clock', mode: 'sdk-io', op: chosenOp, targetMs: 1_500, maxCalls: 5_000, allowFrozenToWallLimit: false, frozenCapCalls: 250 },
+        runOpts,
+      );
+      printProbe(passCheck);
+    }
+
+    const ceilingSteps = escalateBeyond5s ? [5_000, 15_000, 35_000] : [5_000];
+    let ceilingRes = null;
+    let wallLimitConfirmed = false;
+    let wallTerminationMs = null;
+    let largestPassingServerMs = passCheck.ok ? (passCheck.serverMs ?? null) : null;
+
+    for (const targetMs of ceilingSteps) {
+      const res = await requestProbe(
+        {
+          kind: 'wall-clock',
+          mode: 'sdk-io',
+          op: chosenOp,
+          ...(chosenOp === 'cache-get' ? { prefix } : {}),
+          targetMs,
+          maxCalls: 40_000,
+          allowFrozenToWallLimit: true,
+        },
+        runOpts,
+      );
+      printProbe(res);
+      ceilingRes = res;
+      if (isWallTimerError(res)) {
+        wallLimitConfirmed = true;
+        wallTerminationMs = res.serverMs ?? null;
+        break;
+      }
+      if (!res.ok) break;
+      if (Number.isFinite(res.serverMs) && (largestPassingServerMs === null || res.serverMs > largestPassingServerMs)) {
+        largestPassingServerMs = res.serverMs;
+      }
+    }
+
+    // Optional complementary zero-CPU fetch-delay check (degrades gracefully if upstream hosts are unreachable).
+    const delayBases = [
+      env.TGCLOUD_FETCH_BASE_URL ? String(env.TGCLOUD_FETCH_BASE_URL).replace(/\/+$/, '') : null,
+      'https://httpbun.com',
+      'https://postman-echo.com',
+      'https://httpbin.org',
+    ].filter((u) => typeof u === 'string' && u.startsWith('https://'));
+
+    let fetchDelay = { attempted: true, host: null, pass2s: null, ceiling5s: null, wallLimitConfirmed: false, terminationMs: null };
+    for (const base of delayBases) {
+      const r2 = await requestProbe(
+        { kind: 'wall-clock', mode: 'fetch-delay', url: `${base}/delay/2` },
+        runOpts,
+      );
+      printProbe(r2);
+      if (r2.ok && r2.value?.ok) {
+        fetchDelay.host = base;
+        fetchDelay.pass2s = {
+          ok: true,
+          status: r2.value.status,
+          serverMs: r2.serverMs ?? null,
+          elapsedMs: r2.value.elapsedMs ?? null,
+          clockAdvanced: r2.value.clockAdvanced ?? null,
+        };
+        const r5 = await requestProbe(
+          { kind: 'wall-clock', mode: 'fetch-delay', url: `${base}/delay/5` },
+          runOpts,
+        );
+        printProbe(r5);
+        const hitWall = isWallTimerError(r5);
+        fetchDelay.ceiling5s = {
+          ok: Boolean(r5.ok && r5.value?.ok),
+          wallTimerExceeded: hitWall,
+          status: r5.value?.status ?? null,
+          serverMs: r5.serverMs ?? null,
+          error: extractProbeError(r5),
+        };
+        fetchDelay.wallLimitConfirmed = hitWall;
+        fetchDelay.terminationMs = hitWall ? (r5.serverMs ?? null) : null;
+        break;
+      }
+      // If even delay/2 hit Wall timer (< 2s limit?!), capture it immediately!
+      if (isWallTimerError(r2)) {
+        fetchDelay.host = base;
+        fetchDelay.pass2s = {
+          ok: false,
+          wallTimerExceeded: true,
+          serverMs: r2.serverMs ?? null,
+          error: extractProbeError(r2),
+        };
+        fetchDelay.wallLimitConfirmed = true;
+        fetchDelay.terminationMs = r2.serverMs ?? null;
+        break;
+      }
+    }
+
+    return {
+      module: moduleName,
+      limitConfirmed: wallLimitConfirmed || fetchDelay.wallLimitConfirmed,
+      terminationMs: wallTerminationMs ?? fetchDelay.terminationMs,
+      largestPassingServerMs,
+      sdkIo: {
+        op: chosenOp,
+        passCheck: {
+          ok: Boolean(passCheck.ok && passCheck.value?.ok),
+          serverMs: passCheck.serverMs ?? null,
+          calls: passCheck.value?.calls ?? null,
+          clockAdvanced: passCheck.value?.clockAdvanced ?? null,
+          clockFrozenAcrossAwait: passCheck.value?.clockFrozenAcrossAwait ?? null,
+          stoppedReason: passCheck.value?.stoppedReason ?? null,
+          error: extractProbeError(passCheck),
+        },
+        ceilingCheck: ceilingRes
+          ? {
+            ok: Boolean(ceilingRes.ok && ceilingRes.value?.ok),
+            wallTimerExceeded: wallLimitConfirmed,
+            serverMs: ceilingRes.serverMs ?? null,
+            calls: ceilingRes.value?.calls ?? null,
+            clockAdvanced: ceilingRes.value?.clockAdvanced ?? null,
+            clockFrozenAcrossAwait: ceilingRes.value?.clockFrozenAcrossAwait ?? null,
+            error: extractProbeError(ceilingRes),
+          }
+          : null,
+      },
+      fetchDelay,
+    };
+  }
+
+  async function runSqliteReadonlyProbes() {
+    // 1. Pre-existing non-probe table accounting
+    const accountingRes = await requestProbe({ kind: 'sql-accounting', budgetMs: 1_800 });
+    printProbe(accountingRes);
+    const accounting = okValue(accountingRes) ?? { ok: false, error: extractProbeError(accountingRes) };
+
+    // 2. SQLITE_MAX_VARIABLE_NUMBER (early-stop + exact binary search)
+    let varLow = 0;
+    let varHigh = null;
+    let varError = null;
+    for (const count of [100, 999, 1000, 5000, 32766, 32767, 65536]) {
+      const r = await requestProbe({ kind: 'sql-limits', action: 'variables', count });
+      printProbe(r);
+      if (r.ok && r.value?.ok) {
+        varLow = count;
+      } else {
+        varHigh = count;
+        varError = extractProbeError(r);
+        break;
+      }
+    }
+    if (varLow > 0 && varHigh !== null) {
+      while (varHigh - varLow > 1) {
+        const mid = varLow + Math.floor((varHigh - varLow) / 2);
+        const r = await requestProbe({ kind: 'sql-limits', action: 'variables', count: mid });
+        printProbe(r);
+        if (r.ok && r.value?.ok) varLow = mid;
+        else {
+          varHigh = mid;
+          varError = extractProbeError(r);
+        }
+      }
+    }
+    const variables = {
+      largestPassingCount: varLow > 0 ? varLow : null,
+      smallestFailingCount: varHigh,
+      limitConfirmed: varHigh !== null,
+      error: varError,
+    };
+
+    // 3. db.all() max bytes IPC probe (64 KiB randomblob rows; early-stop + binary search)
+    const cellBytes = 65_536;
+    let allBytesLow = 0;
+    let allBytesHigh = null;
+    let allBytesBest = null;
+    let allBytesError = null;
+    for (const rows of [16, 30, 31, 32, 33, 64, 128]) {
+      const r = await requestProbe({ kind: 'sql-limits', action: 'all-bytes', mode: 'blob', rows, cellBytes });
+      printProbe(r);
+      if (r.ok && r.value?.ok) {
+        allBytesLow = rows;
+        allBytesBest = r.value;
+      } else {
+        allBytesHigh = rows;
+        allBytesError = extractProbeError(r);
+        break;
+      }
+    }
+    if (allBytesLow > 0 && allBytesHigh !== null) {
+      while (allBytesHigh - allBytesLow > 1) {
+        const mid = allBytesLow + Math.floor((allBytesHigh - allBytesLow) / 2);
+        const r = await requestProbe({ kind: 'sql-limits', action: 'all-bytes', mode: 'blob', rows: mid, cellBytes });
+        printProbe(r);
+        if (r.ok && r.value?.ok) {
+          allBytesLow = mid;
+          allBytesBest = r.value;
+        } else {
+          allBytesHigh = mid;
+          allBytesError = extractProbeError(r);
+        }
+      }
+    }
+    // Cross-check TEXT mode at the discovered BLOB boundary (or 31 vs 32)
+    let textCheck = null;
+    const checkPassRows = allBytesLow > 0 ? allBytesLow : 31;
+    const checkFailRows = allBytesHigh ?? 32;
+    const tPass = await requestProbe({ kind: 'sql-limits', action: 'all-bytes', mode: 'text', rows: checkPassRows, cellBytes });
+    printProbe(tPass);
+    const tFail = await requestProbe({ kind: 'sql-limits', action: 'all-bytes', mode: 'text', rows: checkFailRows, cellBytes });
+    printProbe(tFail);
+    textCheck = {
+      atRows: checkPassRows,
+      passOk: Boolean(tPass.ok && tPass.value?.ok),
+      passBytes: tPass.value?.totalPayloadBytes ?? null,
+      atFailRows: checkFailRows,
+      failOk: Boolean(tFail.ok && tFail.value?.ok),
+      failError: extractProbeError(tFail),
+    };
+    const allBytes = {
+      cellBytes,
+      largestPassingRows: allBytesLow > 0 ? allBytesLow : null,
+      largestPassingBytes: allBytesBest?.totalPayloadBytes ?? null,
+      smallestFailingRows: allBytesHigh,
+      smallestFailingApproxBytes: allBytesHigh !== null ? allBytesHigh * cellBytes : null,
+      limitConfirmed: allBytesHigh !== null,
+      wallTimerExceeded: allBytesError ? /Wall timer exceeded/i.test(allBytesError.message ?? '') : false,
+      error: allBytesError,
+      textCheck,
+    };
+
+    // 4. db.all() max tiny rows (early-stop + 1,000-row binary search)
+    let rowLow = 0;
+    let rowHigh = null;
+    let rowError = null;
+    for (const rows of [1_000, 10_000, 50_000, 100_000, 250_000]) {
+      const r = await requestProbe({ kind: 'sql-limits', action: 'all-rows', rows });
+      printProbe(r);
+      if (r.ok && r.value?.ok) {
+        rowLow = rows;
+      } else {
+        rowHigh = rows;
+        rowError = extractProbeError(r);
+        break;
+      }
+    }
+    if (rowLow > 0 && rowHigh !== null) {
+      while (rowHigh - rowLow > 1_000) {
+        const mid = rowLow + Math.floor((rowHigh - rowLow) / 2);
+        const r = await requestProbe({ kind: 'sql-limits', action: 'all-rows', rows: mid });
+        printProbe(r);
+        if (r.ok && r.value?.ok) rowLow = mid;
+        else {
+          rowHigh = mid;
+          rowError = extractProbeError(r);
+        }
+      }
+    }
+    const allRows = {
+      largestPassingRows: rowLow > 0 ? rowLow : null,
+      smallestFailingRows: rowHigh,
+      limitConfirmed: rowHigh !== null,
+      error: rowError,
+    };
+
+    // 5. In-memory expression cell size (BLOB and TEXT; early-stop + 1 MiB binary search)
+    const MiB = 1024 * 1024;
+    const cellSizeExpr = {};
+    for (const type of ['blob', 'text']) {
+      let low = 0;
+      let high = null;
+      let err = null;
+      for (const mib of [1, 4, 16, 32, 64, 100, 128]) {
+        const bytes = mib * MiB;
+        const r = await requestProbe({ kind: 'sql-limits', action: 'cell-size-expr', type, bytes });
+        printProbe(r);
+        if (r.ok && r.value?.ok) {
+          low = bytes;
+        } else {
+          high = bytes;
+          err = extractProbeError(r);
+          break;
+        }
+      }
+      if (low > 0 && high !== null) {
+        while (high - low > MiB) {
+          const midMiB = Math.floor((low + high) / (2 * MiB));
+          const mid = Math.max(low + MiB, midMiB * MiB);
+          if (mid >= high) break;
+          const r = await requestProbe({ kind: 'sql-limits', action: 'cell-size-expr', type, bytes: mid });
+          printProbe(r);
+          if (r.ok && r.value?.ok) low = mid;
+          else {
+            high = mid;
+            err = extractProbeError(r);
+          }
+        }
+      }
+      cellSizeExpr[type] = {
+        largestPassingBytes: low > 0 ? low : null,
+        smallestFailingBytes: high,
+        limitConfirmed: high !== null,
+        error: err,
+      };
+    }
+
+    return { accounting, variables, allBytes, allRows, cellSizeExpr };
   }
 
   if (phase === 'metadata') {
@@ -456,8 +1001,10 @@ export async function runPhase(
   }
 
   if (phase === 'parallel') {
+    const appId = await probeAppId();
     const batches = [];
     for (const concurrency of [1, 2, 4, 8, 16]) {
+      let concurrencyHadFailure = false;
       for (let trial = 1; trial <= 3; trial++) {
         const started = now();
         const results = await Promise.all(Array.from({ length: concurrency }, (_, job) =>
@@ -466,13 +1013,162 @@ export async function runPhase(
         const batch = { concurrency, trial, wallMs: now() - started, results };
         batches.push(batch);
         await writeJson(reportPath('parallel.json'), batches);
-        log(JSON.stringify({ concurrency, trial, wallMs: batch.wallMs,
-          serverMs: results.map(result => result.serverMs), errors: results.filter(result => !result.ok) }));
-        assert.ok(results.every(result => result.ok), 'A concurrent invocation failed');
+        const failures = results.filter(result => !result.ok);
+        log(JSON.stringify({
+          concurrency,
+          trial,
+          wallMs: batch.wallMs,
+          serverMs: results.map(result => result.serverMs),
+          okCount: results.length - failures.length,
+          http429Count: failures.filter(r => r.httpStatus === 429).length,
+          non429FailureCount: failures.filter(r => r.httpStatus !== 429).length,
+          errors: failures,
+        }));
+        if (failures.length > 0) {
+          concurrencyHadFailure = true;
+          break;
+        }
         assert.ok(results.every(result => result.value?.checksum === results[0].value?.checksum));
       }
+      if (concurrencyHadFailure) {
+        // Stop escalating CPU-heavy concurrency once failures or 429 occur.
+        break;
+      }
     }
-    return batches;
+
+    // Lightweight noop Management API /manage/run HTTP 429 rate-limit burst (isolated from 3s CPU starvation)
+    const concurrentLevels = [8, 16, 24, 32, 48, 64];
+    const concurrentTrials = [];
+    let rateLimited = false;
+    let firstRateLimitLevel = null;
+    let maxObservedRetryAfter = null;
+    let first429Error = null;
+    let totalNoopSent = 0;
+    let totalNoopSucceeded = 0;
+
+    for (const concurrency of concurrentLevels) {
+      const started = now();
+      const results = await Promise.all(Array.from({ length: concurrency }, (_, job) =>
+        requestProbe({ kind: 'noop', phase: 'manage-ratelimit', concurrency, job }, { retryRateLimit: false })));
+      const wallMs = now() - started;
+      const okCount = results.filter(r => r.ok).length;
+      const rlResults = results.filter(r => r.httpStatus === 429 || r.errorType === 'RATE_LIMITED');
+      const otherFailures = results.filter(r => !r.ok && r.httpStatus !== 429 && r.errorType !== 'RATE_LIMITED');
+      const retryAfters = rlResults
+        .map(r => parseRetryAfterSeconds(r.parameters?.retry_after))
+        .filter(v => v !== null);
+      totalNoopSent += concurrency;
+      totalNoopSucceeded += okCount;
+      concurrentTrials.push({
+        concurrency,
+        wallMs,
+        okCount,
+        http429Count: rlResults.length,
+        retryAfterValues: retryAfters,
+        otherFailureCount: otherFailures.length,
+        otherFailureSample: otherFailures[0] ? extractProbeError(otherFailures[0]) : null,
+      });
+      if (rlResults.length > 0) {
+        rateLimited = true;
+        firstRateLimitLevel = concurrency;
+        first429Error = extractProbeError(rlResults[0]);
+        if (retryAfters.length > 0) {
+          const levelMax = Math.max(...retryAfters);
+          maxObservedRetryAfter = maxObservedRetryAfter === null ? levelMax : Math.max(maxObservedRetryAfter, levelMax);
+        }
+        break;
+      }
+    }
+
+    // If concurrent bursts up to 64 didn't hit 429, send rapid waves of 16 noop calls (capped at 200 total or 10s).
+    let rapidWaves = null;
+    if (!rateLimited) {
+      const waveStart = now();
+      let waveCount = 0;
+      let waveSent = 0;
+      let waveOk = 0;
+      let wave429 = 0;
+      let waveOtherErrors = 0;
+      const waveRetryAfters = [];
+      while (waveSent < 200 && (now() - waveStart) / 1000 < 10) {
+        waveCount++;
+        const batchSize = Math.min(16, 200 - waveSent);
+        const results = await Promise.all(Array.from({ length: batchSize }, (_, job) =>
+          requestProbe({ kind: 'noop', phase: 'manage-ratelimit-wave', wave: waveCount, job }, { retryRateLimit: false })));
+        waveSent += batchSize;
+        totalNoopSent += batchSize;
+        const okCount = results.filter(r => r.ok).length;
+        waveOk += okCount;
+        totalNoopSucceeded += okCount;
+        const rlResults = results.filter(r => r.httpStatus === 429 || r.errorType === 'RATE_LIMITED');
+        const otherFailures = results.filter(r => !r.ok && r.httpStatus !== 429 && r.errorType !== 'RATE_LIMITED');
+        wave429 += rlResults.length;
+        waveOtherErrors += otherFailures.length;
+        if (rlResults.length > 0) {
+          rateLimited = true;
+          first429Error = extractProbeError(rlResults[0]);
+          const ras = rlResults
+            .map(r => parseRetryAfterSeconds(r.parameters?.retry_after))
+            .filter(v => v !== null);
+          waveRetryAfters.push(...ras);
+          if (ras.length > 0) {
+            const m = Math.max(...ras);
+            maxObservedRetryAfter = maxObservedRetryAfter === null ? m : Math.max(maxObservedRetryAfter, m);
+          }
+          break;
+        }
+      }
+      rapidWaves = {
+        wavesRun: waveCount,
+        sent: waveSent,
+        okCount: waveOk,
+        http429Count: wave429,
+        otherFailureCount: waveOtherErrors,
+        retryAfterValues: waveRetryAfters,
+        elapsedSeconds: Number(((now() - waveStart) / 1000).toFixed(2)),
+      };
+    }
+
+    const manageRateLimitReport = {
+      cliVersion,
+      measuredAt: new Date().toISOString(),
+      appId,
+      rateLimited,
+      firstRateLimitConcurrency: firstRateLimitLevel,
+      retryAfter: maxObservedRetryAfter,
+      totalNoopSent,
+      totalNoopSucceeded,
+      first429Error,
+      concurrentTrials,
+      rapidWaves,
+    };
+    await writeJson(reportPath('manage-ratelimit.json'), manageRateLimitReport);
+    log(JSON.stringify(manageRateLimitReport));
+
+    // Cooldown after triggering 429 so subsequent CI steps do not inherit a throttled token.
+    if (rateLimited) {
+      const waitSec = clampedRetrySleepSeconds(maxObservedRetryAfter, 5);
+      log(JSON.stringify({ waitingForManageRateLimitCooldownSeconds: waitSec }));
+      await sleep(waitSec * 1000);
+    }
+    return { batches, manageRateLimit: manageRateLimitReport };
+  }
+
+  if (phase === 'sqlite') {
+    const appId = await probeAppId();
+    const readonly = await runSqliteReadonlyProbes();
+    const report = {
+      cliVersion,
+      measuredAt: new Date().toISOString(),
+      appId,
+      mode: 'readonly',
+      ...readonly,
+      cellSizeTable: null,
+      quota: null,
+    };
+    await writeJson(reportPath('sqlite-limits.json'), report);
+    log(JSON.stringify(report));
+    return report;
   }
 
   if (phase === 'confirm') {
@@ -529,10 +1225,14 @@ export async function runPhase(
     await mkdir(reportsDir, { recursive: true });
     const previous = await readJsonIfExists(storageStatePath);
     if (previous && !previous.cleaned) throw new Error('Unfinished storage probe; clean its recorded table first');
+    const appId = await probeAppId();
+    const sqliteReadonly = await runSqliteReadonlyProbes();
+
     const state = {
       table: '__tg_probe_' + randomBytes(6).toString('hex'),
-      appId: await probeAppId(),
+      appId,
       cliVersion,
+      preExistingDb: sqliteReadonly.accounting,
       created: false,
       cleaned: false,
     };
@@ -545,7 +1245,48 @@ export async function runPhase(
     state.appId = created.appId ?? state.appId;
     await writeJson(storageStatePath, state);
     let storedMiB = 0;
+    const cellSizeTable = {};
     try {
+      // Single-cell stored BLOB & TEXT ceiling using the write-ahead tracked probe table (early-stop + 1 MiB binary search)
+      const MiB = 1024 * 1024;
+      for (const type of ['blob', 'text']) {
+        let low = 0;
+        let high = null;
+        let err = null;
+        for (const mib of [1, 4, 16, 32, 64]) {
+          const bytes = mib * MiB;
+          const r = await requestProbe({ kind: 'sql-limits', action: 'cell-size-table', table: state.table, type, bytes });
+          printProbe(r);
+          if (r.ok && r.value?.ok) {
+            low = bytes;
+          } else {
+            high = bytes;
+            err = extractProbeError(r);
+            break;
+          }
+        }
+        if (low > 0 && high !== null) {
+          while (high - low > MiB) {
+            const midMiB = Math.floor((low + high) / (2 * MiB));
+            const mid = Math.max(low + MiB, midMiB * MiB);
+            if (mid >= high) break;
+            const r = await requestProbe({ kind: 'sql-limits', action: 'cell-size-table', table: state.table, type, bytes: mid });
+            printProbe(r);
+            if (r.ok && r.value?.ok) low = mid;
+            else {
+              high = mid;
+              err = extractProbeError(r);
+            }
+          }
+        }
+        cellSizeTable[type] = {
+          largestPassingBytes: low > 0 ? low : null,
+          smallestFailingBytes: high,
+          limitConfirmed: high !== null,
+          error: err,
+        };
+      }
+
       storageGrowth: for (const targetMiB of [1, 4, 16, 32, 64, 128, 256, 512]) {
         while (storedMiB < targetMiB) {
           const mib = Math.min(8, targetMiB - storedMiB);
@@ -596,6 +1337,24 @@ export async function runPhase(
     } finally {
       await cleanupStorage(state);
     }
+
+    const sqliteReport = {
+      cliVersion,
+      measuredAt: new Date().toISOString(),
+      appId: state.appId,
+      mode: 'full',
+      ...sqliteReadonly,
+      cellSizeTable,
+      quota: {
+        maximumPayloadBytes: state.maximumPayloadBytes ?? null,
+        storedMiB: state.storedMiB ?? null,
+        smallestRejectedAppendBytes: state.smallestRejectedAppendBytes ?? null,
+        firstFailure: state.firstFailure ? extractProbeError(state.firstFailure) : null,
+        cleaned: state.cleaned,
+      },
+    };
+    await writeJson(reportPath('sqlite-limits.json'), sqliteReport);
+    log(JSON.stringify(sqliteReport));
     return state;
   }
 
@@ -606,7 +1365,7 @@ export async function runPhase(
 
     // Cross-invocation persistence canary before eviction survey
     const nonce = randomBytes(6).toString('hex');
-    const ttlSeconds = 300;
+    const ttlSeconds = 900;
     const canaryWrite = await requestProbe({ kind: 'cache', action: 'canary-write', prefix, nonce, ttl: ttlSeconds });
     printProbe(canaryWrite);
     let canaryHits = 0;
@@ -628,10 +1387,10 @@ export async function runPhase(
       persistent: Boolean(canaryWriteOk && canaryMatches === 3),
     };
 
-    // Bounded eviction survey & getMany total response payload cap
-    const maxMiB = Math.max(1, Number(env.TGCLOUD_CACHE_MAX_MIB) || 16);
+    // Bounded LRU-unbiased eviction survey: each checkpoint checks a fresh, previously untouched early index.
+    const maxMiB = Math.max(1, Number(env.TGCLOUD_CACHE_MAX_MIB) || 128);
     const maxSeconds = Math.min(
-      Math.max(10, Number(env.TGCLOUD_CACHE_MAX_SECONDS) || 120),
+      Math.max(10, Number(env.TGCLOUD_CACHE_MAX_SECONDS) || 240),
       Math.floor(ttlSeconds / 2) - 1,
     );
     const valueBytes = Math.max(16, Math.min(boundaries.valueSize.largestPassingAsciiBytes || 65_536, 65_536));
@@ -642,10 +1401,15 @@ export async function runPhase(
     let totalValueJsonBytes = 0;
     let keysPerCall = 16;
     let nextCheckBytes = 1024 * 1024;
+    let nextUntouchedIdx = 0;
+    let checkpointsRun = 0;
     let getManyPayload = null;
+    let ipcByteVsCount = null;
     let evictionObserved = false;
     let evictionAtBytes = null;
     let evictionSample = null;
+    let evictionFrontier = null;
+    let estimatedCapacityBytes = null;
     let stoppedReason = null;
     let surveyError = null;
     const surveyStart = now();
@@ -656,7 +1420,6 @@ export async function runPhase(
           stoppedReason = 'time-cap';
           break;
         }
-        // Track speculative upper bound before RPC so mid-flight throws still get cleaned up.
         highWaterKeys = Math.max(highWaterKeys, keysWritten + keysPerCall);
         const res = await requestProbe({
           kind: 'cache',
@@ -694,34 +1457,88 @@ export async function runPhase(
         totalKeyBytes += fillVal.keyBytesWritten ?? 0;
         totalValueJsonBytes += fillVal.valueJsonBytesWritten ?? 0;
 
-        if (keysWritten >= 100 && !getManyPayload) {
-          getManyPayload = await probeGetManyPayload('cache', prefix, 'b_', keysWritten);
-        }
-
-        if (totalValueJsonBytes >= nextCheckBytes) {
-          nextCheckBytes += 1024 * 1024;
-          const sampleIndices = [...new Set([0, 1, 2, 3, Math.floor(keysWritten / 4), Math.floor(keysWritten / 2)])]
-            .filter(idx => idx < keysWritten);
-          const ev = await requestProbe({ kind: 'cache', action: 'probe-eviction', prefix, indices: sampleIndices });
+        if (totalValueJsonBytes >= nextCheckBytes && nextUntouchedIdx < keysWritten) {
+          const stepBytes = totalValueJsonBytes >= 16 * 1024 * 1024 ? 2 * 1024 * 1024 : 1024 * 1024;
+          nextCheckBytes += stepBytes;
+          const idxToCheck = nextUntouchedIdx++;
+          checkpointsRun++;
+          const ev = await requestProbe({ kind: 'cache', action: 'probe-eviction', prefix, indices: [idxToCheck] });
           printProbe(ev);
           if (ev.ok && ev.value?.evicted > 0) {
             evictionObserved = true;
             evictionAtBytes = totalValueJsonBytes;
             evictionSample = ev.value;
             stoppedReason = 'eviction';
+
+            // Binary-search untouched indices (strictly > idxToCheck) to find the exact surviving LRU frontier.
+            let evictedHigh = idxToCheck;
+            let survivingLow = keysWritten;
+            const latestIdx = keysWritten - 1;
+            if (latestIdx > evictedHigh) {
+              const latestCheck = await requestProbe({ kind: 'cache', action: 'probe-eviction', prefix, indices: [latestIdx] });
+              printProbe(latestCheck);
+              if (latestCheck.ok && latestCheck.value?.present === 1) {
+                survivingLow = latestIdx;
+                while (survivingLow - evictedHigh > 1) {
+                  const mid = evictedHigh + Math.floor((survivingLow - evictedHigh) / 2);
+                  const midCheck = await requestProbe({ kind: 'cache', action: 'probe-eviction', prefix, indices: [mid] });
+                  printProbe(midCheck);
+                  if (midCheck.ok && midCheck.value?.present === 1) {
+                    survivingLow = mid;
+                  } else {
+                    evictedHigh = mid;
+                  }
+                }
+              }
+            }
+            const oldestSurvivingIndex = survivingLow < keysWritten ? survivingLow : null;
+            estimatedCapacityBytes = oldestSurvivingIndex !== null
+              ? (keysWritten - oldestSurvivingIndex) * valueBytes
+              : 0;
+            evictionFrontier = {
+              firstEvictedIndex: idxToCheck,
+              newestEvictedIndex: evictedHigh,
+              oldestSurvivingIndex,
+              survivingKeys: oldestSurvivingIndex !== null ? keysWritten - oldestSurvivingIndex : 0,
+              estimatedCapacityBytes,
+            };
             break;
           }
         }
       }
 
-      if (!getManyPayload && keysWritten > 0) {
-        getManyPayload = await probeGetManyPayload('cache', prefix, 'b_', keysWritten);
-      }
       if (!stoppedReason) stoppedReason = 'size-cap';
+
+      // Run getManyPayload AFTER eviction survey on the hot tail so early LRU canaries are never refreshed during fill.
+      if (keysWritten > 0) {
+        const tailCount = Math.min(100, keysWritten);
+        const tailStart = Math.max(0, keysWritten - tailCount);
+        getManyPayload = await probeGetManyPayload('cache', prefix, 'b_', tailCount, { startIndex: tailStart });
+      }
     } finally {
       if (highWaterKeys > 0) {
         await deleteRangeAdaptive('cache', prefix, 'b_', highWaterKeys, ['canary']);
       }
+    }
+
+    // Disambiguate 2 MiB byte threshold vs 31-key count using 64 x 32 KiB keys (cleaned up in finally).
+    ipcByteVsCount = await probeIpcByteVsCount('cache', prefix, ttlSeconds);
+
+    // Check whether plain cache.get / cache.set enforce a per-run operation cap or rate limit.
+    const opLimits = {};
+    for (const op of ['get', 'set']) {
+      const opRes = await requestProbe({
+        kind: 'cache',
+        action: 'op-limit',
+        prefix,
+        op,
+        maxOps: 2_000,
+        concurrency: 10,
+        budgetMs: 1_800,
+        ttl: 60,
+      });
+      printProbe(opRes);
+      opLimits[op] = okValue(opRes) ?? { ok: false, error: extractProbeError(opRes) };
     }
 
     const report = {
@@ -732,10 +1549,14 @@ export async function runPhase(
       boundaries,
       canary,
       getManyPayload,
+      ipcByteVsCount,
+      opLimits,
       eviction: {
         limitConfirmed: Boolean(evictionObserved && canary.persistent),
         evictionObserved,
         inconclusiveDueToCanary: !canary.persistent,
+        checkedFreshOnly: true,
+        checkpointsRun,
         stoppedReason,
         maxMiBCap: maxMiB,
         maxSecondsCap: maxSeconds,
@@ -746,6 +1567,8 @@ export async function runPhase(
         totalValueJsonBytes,
         totalCombinedBytes: totalKeyBytes + totalValueJsonBytes,
         evictionAtBytes,
+        estimatedCapacityBytes,
+        evictionFrontier,
         evictionSample,
         error: surveyError,
       },
@@ -785,14 +1608,13 @@ export async function runPhase(
       error101: extractProbeError(entries101),
     };
 
-    // Write-ahead crash recovery state BEFORE sentinel or first fill batch
+    // Write-ahead crash recovery state BEFORE any write (e_, p_, sentinel, s_, r_, p_var)
     const ttlSeconds = 3600;
     const maxMiB = Math.max(1, Number(env.TGCLOUD_KV_MAX_MIB) || 128);
     const maxSeconds = Math.min(
       Math.max(10, Number(env.TGCLOUD_KV_MAX_SECONDS) || 600),
       Math.floor(ttlSeconds / 2) - 1,
     );
-    // Floor at 32 bytes to satisfy both fill (>= 16) and overwrite-full (>= 32) in runtime.js.
     const valueBytes = Math.max(32, Math.min(boundaries.valueSize.largestPassingAsciiBytes || 65_536, 65_536));
     const targetBytes = maxMiB * 1024 * 1024;
     const state = {
@@ -802,6 +1624,9 @@ export async function runPhase(
       startedAt: new Date().toISOString(),
       ttlSeconds,
       sentinelCreated: false,
+      varKeyCreated: false,
+      highWaterEntriesKeys: 0,
+      highWaterPayloadKeys: 0,
       keysWritten: 0,
       highWaterMainKeys: 0,
       refinedKeysWritten: 0,
@@ -815,15 +1640,193 @@ export async function runPhase(
 
     let keysPerCall = 16;
     let pageAndGetManyProbed = false;
+    let entriesSmallValueProbe = null;
     let entriesPageProbe = null;
+    let entriesLimitSweep = null;
     let getManyPayload = null;
+    let getManyExactBytes = null;
+    let ipcByteVsCount = null;
     let overwriteFull = null;
     let stoppedReason = null;
     let limitConfirmed = false;
     let firstFailure = null;
     const fillStart = now();
 
+    async function probeEntriesOnLargeKeys(availableKeys) {
+      const steps = [10, 20, 31, 32].filter(l => l <= Math.min(100, availableKeys));
+      if (steps.length === 0) steps.push(Math.min(100, availableKeys));
+      const runs = [];
+      let lowPass = 0;
+      let highFail = null;
+      let bestVal = null;
+      let failErr = null;
+      let truncatedObserved = false;
+
+      for (const lim of steps) {
+        const ep = await requestEntriesProbeWithRetry({
+          kind: 'kv',
+          action: 'entries-page-probe',
+          prefix,
+          subPrefix: 's_',
+          limit: lim,
+        });
+        const epVal = okValue(ep);
+        runs.push({
+          limit: lim,
+          ok: Boolean(ep.ok && epVal?.ok),
+          returnedEntries: epVal?.returnedEntries ?? null,
+          returnedTotalBytes: epVal?.returnedTotalBytes ?? null,
+          hasCursor: epVal?.hasCursor ?? null,
+          serverMs: ep.serverMs ?? null,
+          error: extractProbeError(ep),
+        });
+        if (ep.ok && epVal?.ok) {
+          lowPass = lim;
+          bestVal = epVal;
+          if (epVal.returnedEntries < lim && epVal.hasCursor) {
+            truncatedObserved = true;
+            break;
+          }
+        } else {
+          highFail = lim;
+          failErr = extractProbeError(ep);
+          break;
+        }
+      }
+
+      if (!truncatedObserved && lowPass > 0 && highFail !== null) {
+        while (highFail - lowPass > 1) {
+          const mid = lowPass + Math.floor((highFail - lowPass) / 2);
+          const ep = await requestEntriesProbeWithRetry({
+            kind: 'kv',
+            action: 'entries-page-probe',
+            prefix,
+            subPrefix: 's_',
+            limit: mid,
+          });
+          const epVal = okValue(ep);
+          runs.push({
+            limit: mid,
+            ok: Boolean(ep.ok && epVal?.ok),
+            returnedEntries: epVal?.returnedEntries ?? null,
+            returnedTotalBytes: epVal?.returnedTotalBytes ?? null,
+            hasCursor: epVal?.hasCursor ?? null,
+            serverMs: ep.serverMs ?? null,
+            error: extractProbeError(ep),
+          });
+          if (ep.ok && epVal?.ok) {
+            lowPass = mid;
+            bestVal = epVal;
+            if (epVal.returnedEntries < mid && epVal.hasCursor) {
+              truncatedObserved = true;
+              break;
+            }
+          } else {
+            highFail = mid;
+            failErr = extractProbeError(ep);
+          }
+        }
+      }
+
+      return {
+        totalStoredKeysAtProbe: availableKeys,
+        truncatedObserved,
+        largestPassingLimit: lowPass > 0 ? lowPass : null,
+        smallestFailingLimit: highFail,
+        largestPassingReturnedEntries: bestVal?.returnedEntries ?? null,
+        largestPassingTotalBytes: bestVal?.returnedTotalBytes ?? null,
+        hasCursorAtLargestPass: bestVal?.hasCursor ?? null,
+        error: failErr,
+        runs,
+      };
+    }
+
     try {
+      // Phase 1 (before 64 MiB fill): Small-value kv.entries() page cap probe (100 x 16 KiB = ~1.6 MiB < 2 MiB IPC)
+      {
+        const eValueBytes = Math.min(16_384, valueBytes);
+        const eTarget = 100;
+        let eWritten = 0;
+        let eHighWater = 0;
+        let eBatch = 16;
+        let eError = null;
+        try {
+          while (eWritten < eTarget) {
+            const count = Math.min(eBatch, eTarget - eWritten);
+            eHighWater = Math.max(eHighWater, eWritten + count);
+            state.highWaterEntriesKeys = Math.max(state.highWaterEntriesKeys, eHighWater);
+            await writeJson(kvStatePath, state);
+            const res = await requestProbe({
+              kind: 'kv',
+              action: 'fill',
+              prefix,
+              keyPrefix: 'e_',
+              startIndex: eWritten,
+              count,
+              jsonBytes: eValueBytes,
+              ttl: ttlSeconds,
+            });
+            printProbe(res);
+            if (shouldHalveBatch(res)) {
+              if (eBatch > 1) {
+                eBatch = Math.max(1, Math.floor(eBatch / 2));
+                continue;
+              }
+              eError = extractProbeError(res);
+              break;
+            }
+            const fv = okValue(res);
+            eWritten += fv?.written ?? 0;
+            if (!fv || !fv.ok) {
+              eError = fv?.error ?? extractProbeError(res);
+              break;
+            }
+          }
+          if (eWritten > 0) {
+            const epSmall = await requestEntriesProbeWithRetry({
+              kind: 'kv',
+              action: 'entries-page-probe',
+              prefix,
+              subPrefix: 'e_',
+              limit: 100,
+            });
+            const epVal = okValue(epSmall);
+            entriesSmallValueProbe = epVal
+              ? {
+                ...epVal,
+                valueBytesEach: eValueBytes,
+                totalStoredKeysAtProbe: eWritten,
+                truncated: epVal.returnedEntries < Math.min(100, eWritten) && epVal.hasCursor === true,
+              }
+              : {
+                ok: false,
+                valueBytesEach: eValueBytes,
+                totalStoredKeysAtProbe: eWritten,
+                error: extractProbeError(epSmall),
+              };
+          } else {
+            entriesSmallValueProbe = { ok: false, skipped: true, valueBytesEach: eValueBytes, error: eError };
+          }
+        } finally {
+          if (eHighWater > 0) {
+            await deleteRangeAdaptive('kv', prefix, 'e_', eHighWater);
+            state.highWaterEntriesKeys = 0;
+            await writeJson(kvStatePath, state);
+          }
+        }
+      }
+
+      // Phase 2 (before 64 MiB fill, write-ahead crash-safe): 64 x 32 KiB byte-vs-count IPC disambiguation
+      ipcByteVsCount = await probeIpcByteVsCount('kv', prefix, ttlSeconds, {
+        onHighWater: async (hw) => {
+          state.highWaterPayloadKeys = Math.max(state.highWaterPayloadKeys, hw);
+          await writeJson(kvStatePath, state);
+        },
+      });
+      state.highWaterPayloadKeys = 0;
+      await writeJson(kvStatePath, state);
+
+      // Phase 3: Main 64 MiB quota fill + large-value entries sweep + exact 2 MiB get-many-var binary search
       const sentinel = await requestProbe({ kind: 'kv', action: 'sentinel-write', prefix, ttl: ttlSeconds });
       printProbe(sentinel);
       if (sentinel.ok && sentinel.value?.ok) {
@@ -838,8 +1841,6 @@ export async function runPhase(
           stoppedReason = 'time-cap';
           break;
         }
-        // Record speculative high-water mark before RPC for crash/throw cleanup only;
-        // confirmed accounting (keysWritten, totalKeyBytes, totalValueJsonBytes) updates only on confirmed results.
         state.highWaterMainKeys = Math.max(state.highWaterMainKeys, state.keysWritten + keysPerCall);
         await writeJson(kvStatePath, state);
 
@@ -914,14 +1915,29 @@ export async function runPhase(
           break;
         }
 
+        // Run entries sweep, getManyPayload, and get-many-var well before hitting 64 MiB quota
         if (state.keysWritten >= 100 && !pageAndGetManyProbed) {
-          const ep = await requestProbe({ kind: 'kv', action: 'entries-page-probe', prefix, limit: 100 });
-          printProbe(ep);
-          const epVal = okValue(ep);
-          entriesPageProbe = epVal
-            ? { ...epVal, totalStoredKeysAtProbe: state.keysWritten + (state.sentinelCreated ? 1 : 0) }
-            : { ok: false, error: extractProbeError(ep) };
+          entriesLimitSweep = await probeEntriesOnLargeKeys(state.keysWritten);
+          entriesPageProbe = entriesLimitSweep.largestPassingLimit
+            ? {
+              ok: true,
+              requestedLimit: entriesLimitSweep.largestPassingLimit,
+              returnedEntries: entriesLimitSweep.largestPassingReturnedEntries,
+              returnedTotalBytes: entriesLimitSweep.largestPassingTotalBytes,
+              hasCursor: entriesLimitSweep.hasCursorAtLargestPass,
+              totalStoredKeysAtProbe: state.keysWritten,
+              smallestFailingLimit: entriesLimitSweep.smallestFailingLimit,
+              errorAtNextLimit: entriesLimitSweep.error,
+            }
+            : { ok: false, error: entriesLimitSweep.error };
           getManyPayload = await probeGetManyPayload('kv', prefix, 's_', state.keysWritten);
+          if (getManyPayload?.limitHit && state.keysWritten >= 31 && getManyPayload.largestPassingKeys === 31) {
+            state.varKeyCreated = true;
+            await writeJson(kvStatePath, state);
+            getManyExactBytes = await probeGetManyExactBytes('kv', prefix, 's_', 0, 31, ttlSeconds);
+            state.varKeyCreated = false;
+            await writeJson(kvStatePath, state);
+          }
           pageAndGetManyProbed = true;
         }
       }
@@ -930,15 +1946,19 @@ export async function runPhase(
 
       // Ensure entries-page-probe and get-many-payload run even if kv_storage hit before 100 keys
       if (!pageAndGetManyProbed && state.keysWritten > 0) {
-        const ep = await requestProbe({ kind: 'kv', action: 'entries-page-probe', prefix, limit: 100 });
-        printProbe(ep);
-        const epVal = okValue(ep);
-        entriesPageProbe = epVal
+        entriesLimitSweep = await probeEntriesOnLargeKeys(state.keysWritten);
+        entriesPageProbe = entriesLimitSweep.largestPassingLimit
           ? {
-            ...epVal,
-            totalStoredKeysAtProbe: state.keysWritten + state.refinedKeysWritten + (state.sentinelCreated ? 1 : 0),
+            ok: true,
+            requestedLimit: entriesLimitSweep.largestPassingLimit,
+            returnedEntries: entriesLimitSweep.largestPassingReturnedEntries,
+            returnedTotalBytes: entriesLimitSweep.largestPassingTotalBytes,
+            hasCursor: entriesLimitSweep.hasCursorAtLargestPass,
+            totalStoredKeysAtProbe: state.keysWritten,
+            smallestFailingLimit: entriesLimitSweep.smallestFailingLimit,
+            errorAtNextLimit: entriesLimitSweep.error,
           }
-          : { ok: false, error: extractProbeError(ep) };
+          : { ok: false, error: entriesLimitSweep.error };
         getManyPayload = await probeGetManyPayload('kv', prefix, 's_', state.keysWritten);
         pageAndGetManyProbed = true;
       }
@@ -953,8 +1973,11 @@ export async function runPhase(
       await cleanupKv(state);
     }
 
-    // Rate-limit & cross-bucket tests run strictly AFTER cleanup & verify-empty
+    // Multi-invocation rate-limit & cross-bucket tests + plain op-limit checks run strictly AFTER cleanup & verify-empty
     const rateLimits = {};
+    const opLimits = {};
+    const maxRlCalls = Math.max(100, Number(env.TGCLOUD_KV_RL_MAX_CALLS) || 2_000);
+    const maxRlSeconds = Math.max(5, Number(env.TGCLOUD_KV_RL_MAX_SECONDS) || 15);
     const rlSetup = await requestProbe({ kind: 'kv', action: 'rl-setup', prefix, ttl: 120 });
     printProbe(rlSetup);
     let skipReasonRetryAfter = null;
@@ -966,13 +1989,87 @@ export async function runPhase(
           rateLimits[mode] = { skippedDueToLongRetryAfter: true, observedRetryAfter: skipReasonRetryAfter };
           continue;
         }
-        const res = await requestProbe({ kind: 'kv', action: 'ratelimit', prefix, mode, attempts: 100, budgetMs: 15_000 });
-        printProbe(res);
-        const rlVal = okValue(res);
-        rateLimits[mode] = rlVal ?? { ok: false, error: extractProbeError(res) };
+        const modeStart = now();
+        let attemptsPerCall = 500;
+        let invocations = 0;
+        let totalSucceeded = 0;
+        let rateLimited = false;
+        let retryAfter = null;
+        let crossBucket = null;
+        let stoppedByTimeBudget = false;
+        let stoppedByFrozenClock = false;
+        let clockFrozenAcrossAwait = false;
+        let lastError = null;
+        let modeStoppedReason = null;
 
-        if (i < modes.length - 1 && rlVal?.rateLimited) {
-          const ra = parseRetryAfterSeconds(rlVal.retryAfter);
+        while (totalSucceeded < maxRlCalls && (now() - modeStart) / 1000 < maxRlSeconds) {
+          const remaining = maxRlCalls - totalSucceeded;
+          const reqAttempts = Math.min(attemptsPerCall, remaining);
+          const res = await requestProbe({
+            kind: 'kv',
+            action: 'ratelimit',
+            prefix,
+            mode,
+            attempts: reqAttempts,
+            budgetMs: 1_800,
+          });
+          printProbe(res);
+          invocations++;
+          if (isWallTimerError(res) && attemptsPerCall > 50) {
+            attemptsPerCall = Math.max(50, Math.floor(attemptsPerCall / 2));
+            continue;
+          }
+          const rlVal = okValue(res);
+          if (!rlVal || rlVal.ok === false) {
+            lastError = extractProbeError(res);
+            modeStoppedReason = 'error';
+            break;
+          }
+          totalSucceeded += rlVal.succeeded ?? 0;
+          if (rlVal.stoppedByTimeBudget) stoppedByTimeBudget = true;
+          if (rlVal.stoppedByFrozenClock) stoppedByFrozenClock = true;
+          if (rlVal.clockFrozenAcrossAwait) clockFrozenAcrossAwait = true;
+          if (rlVal.rateLimited) {
+            rateLimited = true;
+            retryAfter = rlVal.retryAfter ?? null;
+            crossBucket = rlVal.crossBucket ?? null;
+            lastError = rlVal.error ?? null;
+            modeStoppedReason = 'rate_limited';
+            break;
+          }
+          if (rlVal.error) {
+            lastError = rlVal.error;
+            modeStoppedReason = 'error';
+            break;
+          }
+          if ((rlVal.succeeded ?? 0) === 0) {
+            modeStoppedReason = 'no_progress';
+            break;
+          }
+        }
+        if (!modeStoppedReason) {
+          modeStoppedReason = totalSucceeded >= maxRlCalls ? 'call-cap' : 'time-cap';
+        }
+        rateLimits[mode] = {
+          mode,
+          invocations,
+          attempts: maxRlCalls,
+          succeeded: totalSucceeded,
+          budgetMs: 1_800,
+          elapsedSeconds: Number(((now() - modeStart) / 1000).toFixed(2)),
+          rateLimited,
+          retryAfter,
+          crossBucket,
+          stoppedByTimeBudget,
+          stoppedByFrozenClock,
+          clockFrozenAcrossAwait,
+          stoppedReason: modeStoppedReason,
+          ok: modeStoppedReason !== 'error',
+          error: lastError,
+        };
+
+        if (i < modes.length - 1 && rateLimited) {
+          const ra = parseRetryAfterSeconds(retryAfter);
           if (ra !== null) {
             const sleepSec = Math.ceil(ra) + 1;
             if (sleepSec > MAX_RETRY_SLEEP_SECONDS) {
@@ -983,6 +2080,22 @@ export async function runPhase(
             }
           }
         }
+      }
+
+      // Check plain kv.get / kv.set for any per-run op cap or rate limit
+      for (const op of ['get', 'set']) {
+        const opRes = await requestProbe({
+          kind: 'kv',
+          action: 'op-limit',
+          prefix,
+          op,
+          maxOps: 2_000,
+          concurrency: 10,
+          budgetMs: 1_800,
+          ttl: 60,
+        });
+        printProbe(opRes);
+        opLimits[op] = okValue(opRes) ?? { ok: false, error: extractProbeError(opRes) };
       }
     } finally {
       const rlTeardown = await requestProbe({ kind: 'kv', action: 'rl-teardown', prefix });
@@ -996,8 +2109,12 @@ export async function runPhase(
       appId,
       prefix,
       boundaries,
+      entriesSmallValueProbe,
       entriesPageProbe,
+      entriesLimitSweep,
       getManyPayload,
+      getManyExactBytes,
+      ipcByteVsCount,
       storage: {
         limitConfirmed,
         stoppedReason,
@@ -1019,6 +2136,7 @@ export async function runPhase(
         cleaned: state.cleaned,
       },
       rateLimits,
+      opLimits,
     };
     await writeJson(reportPath('kv-limits.json'), report);
     log(JSON.stringify(report));
@@ -1162,8 +2280,8 @@ export async function runPhase(
         error: heapError,
       };
 
-      // CPU boundary under tasks/capacityProbe with higher 120s RPC timeout
-      const cpuSteps = [1_000_000_000, 2_000_000_000, 4_000_000_000, 8_000_000_000, 16_000_000_000, 30_000_000_000];
+      // CPU boundary under tasks/capacityProbe with higher 120s RPC timeout (includes passing steps before 1s cap)
+      const cpuSteps = [100_000_000, 500_000_000, 1_000_000_000, 2_000_000_000, 4_000_000_000, 8_000_000_000, 16_000_000_000, 30_000_000_000];
       const cpuResults = [];
       let cpuLimitConfirmed = false;
       let cpuTerminationMs = null;
@@ -1206,6 +2324,14 @@ export async function runPhase(
         error: cpuError,
         runs: cpuResults,
       };
+
+      // Explicit Wall-Clock Timer probe on tasks/capacityProbe (via /manage/run)
+      taskContext.wallClock = await probeWallClock({
+        moduleName: 'tasks/capacityProbe',
+        ctx: taskRunOpts.ctx,
+        timeoutMs: 45_000,
+        escalateBeyond5s: true,
+      });
     }
 
     const report = {
@@ -1235,8 +2361,377 @@ export async function runPhase(
     return report;
   }
 
+  if (phase === 'sandbox') {
+    const appId = await probeAppId();
+    const KiB = 1024;
+    const MiB = 1024 * 1024;
+
+    // 1. Explicit Wall-Clock Timer on endpoints/capacityProbe (sdk-io primary + optional fetch-delay)
+    const wallClock = await probeWallClock({
+      moduleName: 'endpoints/capacityProbe',
+      timeoutMs: 30_000,
+      escalateBeyond5s: false,
+    });
+
+    // Helper for ascending + 1 KiB binary search of /manage/run payload sizes (with compact logging)
+    async function probeSizeBoundary(testFn, sizes = [64 * KiB, 256 * KiB, 512 * KiB, MiB, 2 * MiB, 4 * MiB, 8 * MiB, 16 * MiB]) {
+      let low = 0;
+      let high = null;
+      let failError = null;
+      let failHttpStatus = null;
+      let failWallTimer = false;
+      for (const bytes of sizes) {
+        const res = await testFn(bytes);
+        printProbe(res);
+        if (res.ok && res.value?.ok !== false) {
+          low = bytes;
+        } else {
+          high = bytes;
+          failError = extractProbeError(res);
+          failHttpStatus = res.httpStatus ?? null;
+          failWallTimer = isWallTimerError(res);
+          break;
+        }
+      }
+      if (low > 0 && high !== null) {
+        while (high - low > KiB) {
+          const mid = low + Math.floor((high - low) / 2);
+          const aligned = Math.max(low + 1, Math.floor(mid / KiB) * KiB);
+          const candidate = aligned >= high ? mid : aligned;
+          const res = await testFn(candidate);
+          printProbe(res);
+          if (res.ok && res.value?.ok !== false) {
+            low = candidate;
+          } else {
+            high = candidate;
+            failError = extractProbeError(res);
+            failHttpStatus = res.httpStatus ?? null;
+            failWallTimer = isWallTimerError(res);
+          }
+        }
+      }
+      return {
+        largestPassingBytes: low > 0 ? low : null,
+        smallestFailingBytes: high,
+        limitConfirmed: high !== null,
+        granularityBytes: KiB,
+        failHttpStatus,
+        wallTimerExceeded: failWallTimer,
+        error: failError,
+      };
+    }
+
+    // 2. /manage/run request args JSON size, module sources JS size, and return JSON payload size
+    const argsSize = await probeSizeBoundary((bytes) =>
+      requestProbe(
+        { kind: 'echo-size', payload: 'a'.repeat(Math.max(1, bytes - 36)) },
+        { redactLargePayloads: true },
+      ));
+
+    const sourceHeader = 'export default function () { return { ok: true }; }\n// ';
+    const sourcesSize = await probeSizeBoundary((bytes) => {
+      const padLen = Math.max(1, bytes - sourceHeader.length);
+      return requestProbe(
+        { kind: 'noop' },
+        { customSource: sourceHeader + 'x'.repeat(padLen), redactLargePayloads: true },
+      );
+    });
+
+    const returnSize = await probeSizeBoundary((bytes) =>
+      requestProbe(
+        { kind: 'return-size', bytes },
+        { redactLargePayloads: true },
+      ));
+
+    // 3. console.log capture limits (single-line M truncation, entry count cap, total captured bytes cap)
+    const singleLineRuns = [];
+    let singleLineTruncatedAtChars = null;
+    let singleLineMaxCapturedChars = null;
+    for (const chars of [1024, 4096, 16_384, 65_536]) {
+      const res = await requestProbe(
+        { kind: 'console-probe', mode: 'single-line', chars },
+        { redactLargePayloads: true },
+      );
+      printProbe(res);
+      const first = res.logStats?.firstEntry ?? null;
+      singleLineRuns.push({
+        emittedChars: chars,
+        ok: res.ok,
+        capturedChars: first?.chars ?? null,
+        truncated: first?.truncated ?? null,
+        error: extractProbeError(res),
+      });
+      if (first?.truncated && singleLineTruncatedAtChars === null) {
+        singleLineTruncatedAtChars = first.chars;
+      }
+      if (Number.isFinite(first?.chars)) {
+        singleLineMaxCapturedChars = Math.max(singleLineMaxCapturedChars ?? 0, first.chars);
+      }
+      if (first?.truncated || !res.ok) break;
+    }
+
+    const entryCountRuns = [];
+    let maxCapturedEntries = null;
+    let entryCapObserved = false;
+    for (const count of [100, 500, 1_000, 5_000, 10_000]) {
+      const res = await requestProbe(
+        { kind: 'console-probe', mode: 'entry-count', count },
+        { redactLargePayloads: true },
+      );
+      printProbe(res);
+      const captured = res.logStats?.count ?? null;
+      entryCountRuns.push({
+        emitted: count,
+        ok: res.ok,
+        captured,
+        serverMs: res.serverMs ?? null,
+        error: extractProbeError(res),
+      });
+      if (Number.isFinite(captured)) {
+        maxCapturedEntries = Math.max(maxCapturedEntries ?? 0, captured);
+        if (captured < count) {
+          entryCapObserved = true;
+          break;
+        }
+      }
+      if (!res.ok) break;
+    }
+
+    const safeLineChars = Math.min(1024, Math.max(64, (singleLineTruncatedAtChars ?? 1024) - 32));
+    const totalBytesRuns = [];
+    let maxCapturedLogBytes = null;
+    let totalBytesCapObserved = false;
+    for (const count of [64, 256, 1_024, 2_048]) {
+      const res = await requestProbe(
+        { kind: 'console-probe', mode: 'total-bytes', count, lineChars: safeLineChars },
+        { redactLargePayloads: true },
+      );
+      printProbe(res);
+      const capturedEntries = res.logStats?.count ?? null;
+      const capturedBytes = res.logStats?.totalUtf8Bytes ?? null;
+      const truncatedEntries = res.logStats?.truncatedCount ?? 0;
+      totalBytesRuns.push({
+        emittedEntries: count,
+        lineChars: safeLineChars,
+        emittedBytes: count * safeLineChars,
+        ok: res.ok,
+        capturedEntries,
+        capturedBytes,
+        truncatedEntries,
+        error: extractProbeError(res),
+      });
+      if (Number.isFinite(capturedBytes)) {
+        maxCapturedLogBytes = Math.max(maxCapturedLogBytes ?? 0, capturedBytes);
+      }
+      if (!res.ok || (Number.isFinite(capturedEntries) && capturedEntries < count) || truncatedEntries > 0) {
+        totalBytesCapObserved = true;
+        break;
+      }
+    }
+
+    const consoleLogs = {
+      singleLine: {
+        truncated: singleLineTruncatedAtChars !== null,
+        truncatedAtChars: singleLineTruncatedAtChars,
+        maxCapturedChars: singleLineMaxCapturedChars,
+        runs: singleLineRuns,
+      },
+      entryCount: {
+        capObserved: entryCapObserved,
+        maxCapturedEntries,
+        runs: entryCountRuns,
+      },
+      totalBytes: {
+        capObserved: totalBytesCapObserved,
+        lineCharsUsed: safeLineChars,
+        maxCapturedBytes: maxCapturedLogBytes,
+        runs: totalBytesRuns,
+      },
+    };
+
+    // 4. Outbound fetch practical limits (strictly separating wall_timer_exceeded, platform_rejection, upstream_http_error)
+    const candidateBases = [
+      env.TGCLOUD_FETCH_BASE_URL ? String(env.TGCLOUD_FETCH_BASE_URL).replace(/\/+$/, '') : null,
+      'https://httpbun.com',
+      'https://postman-echo.com',
+      'https://httpbin.org',
+    ].filter((u) => typeof u === 'string' && u.startsWith('https://'));
+
+    let activeBase = null;
+    const connectivityChecks = [];
+    for (const base of candidateBases) {
+      const res = await requestProbe({ kind: 'fetch-probe', action: 'single', url: `${base}/get`, method: 'GET' });
+      printProbe(res);
+      const outcomeClass = classifyFetchOutcome(res);
+      connectivityChecks.push({
+        base,
+        outcomeClass,
+        httpStatus: res.value?.httpStatus ?? null,
+        serverMs: res.serverMs ?? null,
+        error: extractProbeError(res),
+      });
+      if (outcomeClass === 'ok') {
+        activeBase = base;
+        break;
+      }
+    }
+
+    const ssrfRes = await requestProbe({ kind: 'fetch-probe', action: 'ssrf-check' });
+    printProbe(ssrfRes);
+    const ssrf = okValue(ssrfRes) ?? { ok: false, error: extractProbeError(ssrfRes) };
+
+    const redirects = { tested: false, host: null, largestPassingHops: null, smallestFailingHops: null, failOutcomeClass: null, error: null, runs: [] };
+    const redirectCandidates = activeBase
+      ? [activeBase, ...candidateBases.filter(b => b !== activeBase)]
+      : candidateBases;
+    let redirectBase = null;
+    for (const base of redirectCandidates) {
+      const r1 = await requestProbe({ kind: 'fetch-probe', action: 'single', url: `${base}/redirect/1`, method: 'GET' });
+      printProbe(r1);
+      if (classifyFetchOutcome(r1) === 'ok') {
+        redirectBase = base;
+        redirects.tested = true;
+        redirects.host = base;
+        redirects.largestPassingHops = 1;
+        redirects.runs.push({ hops: 1, outcomeClass: 'ok', httpStatus: r1.value?.httpStatus ?? null, serverMs: r1.serverMs ?? null });
+        break;
+      }
+    }
+    if (redirectBase) {
+      for (const hops of [5, 10, 19, 20, 21, 25]) {
+        const r = await requestProbe({ kind: 'fetch-probe', action: 'single', url: `${redirectBase}/redirect/${hops}`, method: 'GET' });
+        printProbe(r);
+        const outcomeClass = classifyFetchOutcome(r);
+        redirects.runs.push({
+          hops,
+          outcomeClass,
+          httpStatus: r.value?.httpStatus ?? null,
+          serverMs: r.serverMs ?? null,
+          error: extractProbeError(r),
+        });
+        if (outcomeClass === 'ok') {
+          redirects.largestPassingHops = hops;
+        } else {
+          redirects.smallestFailingHops = hops;
+          redirects.failOutcomeClass = outcomeClass;
+          redirects.error = extractProbeError(r);
+          break;
+        }
+      }
+    }
+
+    const burstTarget = activeBase ? `${activeBase}/status/200` : 'https://example.com/';
+    const burstRuns = [];
+    let largestCleanBurst = null;
+    let burstFailOutcome = null;
+    for (const count of [10, 20, 50, 100]) {
+      const r = await requestProbe({
+        kind: 'fetch-probe',
+        action: 'burst',
+        url: burstTarget,
+        count,
+        concurrency: Math.min(count, 25),
+        budgetMs: 1_800,
+      });
+      printProbe(r);
+      const outcomeClass = classifyFetchOutcome(r);
+      const val = okValue(r);
+      burstRuns.push({
+        requested: count,
+        outcomeClass,
+        attempted: val?.attempted ?? null,
+        succeeded: val?.succeeded ?? null,
+        httpStatusCounts: val?.httpStatusCounts ?? null,
+        platformErrorCount: val?.platformErrorCount ?? null,
+        stoppedByTimeBudget: val?.stoppedByTimeBudget ?? null,
+        stoppedByFrozenClock: val?.stoppedByFrozenClock ?? null,
+        clockFrozenAcrossAwait: val?.clockFrozenAcrossAwait ?? null,
+        serverMs: r.serverMs ?? null,
+        error: extractProbeError(r),
+      });
+      if (outcomeClass === 'ok' && val?.attempted === count && val?.succeeded === count) {
+        largestCleanBurst = count;
+      } else if (outcomeClass !== 'ok') {
+        burstFailOutcome = outcomeClass;
+        break;
+      } else if (val?.stoppedByTimeBudget || val?.stoppedByFrozenClock) {
+        break;
+      }
+    }
+
+    const requestBody = {
+      tested: Boolean(activeBase),
+      host: activeBase,
+      largestPassingBytes: null,
+      smallestFailingBytes: null,
+      failOutcomeClass: null,
+      failHttpStatus: null,
+      error: null,
+      runs: [],
+    };
+    if (activeBase) {
+      for (const bodyBytes of [64 * KiB, 512 * KiB, MiB, 2 * MiB, 5 * MiB, 10 * MiB]) {
+        const r = await requestProbe({
+          kind: 'fetch-probe',
+          action: 'single',
+          url: `${activeBase}/post`,
+          method: 'POST',
+          bodyBytes,
+          readBody: false,
+        });
+        printProbe(r);
+        const outcomeClass = classifyFetchOutcome(r);
+        requestBody.runs.push({
+          bodyBytes,
+          outcomeClass,
+          httpStatus: r.value?.httpStatus ?? null,
+          serverMs: r.serverMs ?? null,
+          error: extractProbeError(r),
+        });
+        if (outcomeClass === 'ok') {
+          requestBody.largestPassingBytes = bodyBytes;
+        } else {
+          requestBody.smallestFailingBytes = bodyBytes;
+          requestBody.failOutcomeClass = outcomeClass;
+          requestBody.failHttpStatus = r.value?.httpStatus ?? null;
+          requestBody.error = extractProbeError(r);
+          break;
+        }
+      }
+    }
+
+    const report = {
+      cliVersion,
+      measuredAt: new Date().toISOString(),
+      appId,
+      wallClock,
+      manageRunPayloads: {
+        argsSize,
+        sourcesSize,
+        returnSize,
+      },
+      consoleLogs,
+      outboundFetch: {
+        activeBase,
+        connectivityChecks,
+        ssrf,
+        redirects,
+        burst: {
+          target: burstTarget,
+          largestCleanBurst,
+          failOutcomeClass: burstFailOutcome,
+          runs: burstRuns,
+        },
+        requestBody,
+      },
+    };
+    await writeJson(reportPath('sandbox-limits.json'), report);
+    log(JSON.stringify(report));
+    return report;
+  }
+
   throw new Error(
-    'Expected metadata, single, memory, cpu, parallel, confirm, storage, storage-cleanup, cache, kv, kv-cleanup, tasks or cleanup',
+    'Expected metadata, single, memory, cpu, parallel, confirm, sqlite, storage, storage-cleanup, cache, kv, kv-cleanup, tasks, sandbox or cleanup',
   );
 }
 

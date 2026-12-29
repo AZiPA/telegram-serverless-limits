@@ -212,3 +212,90 @@ test('RPC preserves HTTP status, raw bodies, and token redaction on non-JSON/une
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('RPC supports customSource and redactLargePayloads with compact probes.jsonl and logStats (including M truncation)', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tg-probe-compact-'));
+  const fakeToken = 'app33:secret_compact_xyz';
+  const receivedBodies = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      const parsed = JSON.parse(raw);
+      receivedBodies.push(parsed);
+      response.setHeader('Content-Type', 'application/json');
+      response.setHeader('Connection', 'close');
+      if (parsed.args?.kind === 'console-probe') {
+        response.end(JSON.stringify({
+          ok: true,
+          result: {
+            time: 0.01,
+            result: { ok: true },
+            log: [
+              { _: 'log', t: 0.001, M: 'x'.repeat(2048) },
+              ...Array.from({ length: 40 }, (_, i) => ({ _: 'log', t: 0.002, m: `line_${i}` })),
+            ],
+          },
+        }));
+      } else {
+        response.end(JSON.stringify({
+          ok: true,
+          result: {
+            time: 0.012,
+            result: { d: 'z'.repeat(20_000) + fakeToken },
+            log: [],
+          },
+        }));
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const rpcUrl = new URL('../experiments/rpc.mjs', import.meta.url).href;
+    const script = `
+      import { requestProbe } from ${JSON.stringify(rpcUrl)};
+      const bigSrc = 'export default function () { return { ok: true }; }\\n// ' + 's'.repeat(5000);
+      const r1 = await requestProbe(
+        { kind: 'echo-size', payload: 'p'.repeat(15000) },
+        { customSource: bigSrc, redactLargePayloads: true }
+      );
+      const r2 = await requestProbe(
+        { kind: 'console-probe', mode: 'single-line', chars: 4096 },
+        { redactLargePayloads: true }
+      );
+      console.log(JSON.stringify({ r1, r2 }));
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: directory,
+      env: {
+        ...process.env,
+        TGCLOUD_TOKEN: fakeToken,
+        TGCLOUD_BETA: '0',
+        TG_CLOUD_API_URL: `http://127.0.0.1:${server.address().port}`,
+      },
+    });
+    assert.equal(stdout.includes(fakeToken), false);
+    const probesText = await readFile(join(directory, 'reports/probes.jsonl'), 'utf8');
+    assert.equal(probesText.includes(fakeToken), false);
+    // probes.jsonl must stay tiny despite 15 KiB input, 20 KiB return value, 5 KiB source, and 41 log entries
+    assert.ok(probesText.length < 4000, `Expected compact probes.jsonl (<4000 bytes), got ${probesText.length}`);
+
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.r1.runtime, 'custom');
+    assert.ok(parsed.r1.sourceBytes > 5000);
+    assert.equal(parsed.r1.input.payload.__truncated, true);
+    assert.equal(parsed.r1.input.payload.length, 15000);
+    assert.equal(parsed.r1.value.d.__truncated, true);
+    assert.ok(parsed.r1.rawValueJsonBytes > 20000);
+
+    assert.equal(parsed.r2.logStats.count, 41);
+    assert.equal(parsed.r2.logStats.truncatedCount, 1);
+    assert.equal(parsed.r2.logStats.firstEntry.truncated, true);
+    assert.equal(parsed.r2.logStats.firstEntry.chars, 2048);
+    assert.deepEqual(parsed.r2.logs, []);
+    assert.ok(receivedBodies[0].sources['endpoints/capacityProbe'].includes('s'.repeat(5000)));
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { runPhase } from '../experiments/run.mjs';
+import { discoverBuffers } from '../experiments/buffer-limit.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -98,6 +99,16 @@ test('1. KV early kv_storage full (< 100 keys) runs entries-page-probe, get-many
           if (input.action === 'sentinel-write') {
             return okRpc({ ok: true, keyBytes: 31, valueJsonBytes: 16, error: null });
           }
+          if (input.action === 'fill' && (input.keyPrefix === 'e_' || input.keyPrefix === 'p_')) {
+            return okRpc({
+              ok: false,
+              written: 0,
+              keyBytesWritten: 0,
+              valueJsonBytesWritten: 0,
+              storageFull: true,
+              error: { name: 'KvError', type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } },
+            });
+          }
           if (input.action === 'fill' && input.keyPrefix === 's_') {
             return okRpc({
               ok: false,
@@ -163,16 +174,20 @@ test('1. KV early kv_storage full (< 100 keys) runs entries-page-probe, get-many
             return okRpc({ ok: true, deleted: true });
           }
           if (input.action === 'ratelimit') {
-            return okRpc({ ok: true, mode: input.mode, attempts: 100, succeeded: 100, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+            return okRpc({ ok: true, mode: input.mode, attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          }
+          if (input.action === 'op-limit') {
+            return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, stoppedByTimeBudget: false, stoppedByFrozenClock: false, error: null });
           }
           throw new Error(`Unexpected action: ${input.action}`);
         },
       });
 
-      const epIdx = trace.indexOf('entries-page-probe');
-      const gmIdx = trace.indexOf('get-many-payload');
-      const owIdx = trace.indexOf('overwrite-full');
-      const delIdx = trace.indexOf('delete-range');
+      const sIdx = trace.indexOf('sentinel-write');
+      const epIdx = trace.indexOf('entries-page-probe', sIdx);
+      const gmIdx = trace.indexOf('get-many-payload', sIdx);
+      const owIdx = trace.indexOf('overwrite-full', sIdx);
+      const delIdx = trace.indexOf('delete-range', owIdx);
       assert.ok(epIdx > 0 && gmIdx > epIdx && owIdx > gmIdx && delIdx > owIdx,
         `Expected entries-page-probe -> get-many-payload -> overwrite-full -> delete-range, got ${trace.join(' -> ')}`);
 
@@ -213,15 +228,19 @@ test('1. KV early kv_storage full (< 100 keys) runs entries-page-probe, get-many
             return okRpc({ ok: false, keyBytes: 0, valueJsonBytes: 0, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
           }
           if (input.action === 'fill') {
+            if (input.keyPrefix === 'e_' || input.keyPrefix === 'p_') {
+              return okRpc({ ok: false, written: 0, keyBytesWritten: 0, valueJsonBytesWritten: 0, storageFull: true, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
+            }
             return okRpc({ ok: false, written: input.keyPrefix === 's_' ? 5 : 0, keyBytesWritten: 100, valueJsonBytesWritten: 327_680, storageFull: true, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
           }
-          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: 100, returnedEntries: 5, returnedKeyBytes: 100, returnedValueJsonBytes: 327_680, returnedTotalBytes: 327_780, hasCursor: false });
+          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: input.limit, returnedEntries: 5, returnedKeyBytes: 100, returnedValueJsonBytes: 327_680, returnedTotalBytes: 327_780, hasCursor: false });
           if (input.action === 'get-many-payload') return okRpc({ ok: true, hits: 5, totalKeyBytes: 100, totalValueJsonBytes: 327_680, totalCombinedBytes: 327_780 });
           if (input.action === 'delete-range') return okRpc({ ok: true, deleted: input.count });
           if (input.action === 'cleanup-prefix') return okRpc({ ok: true, found: 0, deleted: 0, cursor: null, rateLimited: false });
           if (input.action === 'verify-empty') return okRpc({ ok: true, empty: true, remaining: 0, sample: [], rateLimited: false });
           if (input.action === 'rl-setup' || input.action === 'rl-teardown') return okRpc({ ok: true, deleted: true });
-          if (input.action === 'ratelimit') return okRpc({ ok: true, mode: input.mode, attempts: 100, succeeded: 100, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          if (input.action === 'ratelimit') return okRpc({ ok: true, mode: input.mode, attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          if (input.action === 'op-limit') return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, error: null });
           throw new Error(`Unexpected action: ${input.action}`);
         },
       });
@@ -254,7 +273,8 @@ test('1. KV early kv_storage full (< 100 keys) runs entries-page-probe, get-many
           if (input.action === 'cleanup-prefix') return okRpc({ ok: true, found: 0, deleted: 0, cursor: null, rateLimited: false });
           if (input.action === 'verify-empty') return okRpc({ ok: true, empty: true, remaining: 0, sample: [], rateLimited: false });
           if (input.action === 'rl-setup' || input.action === 'rl-teardown') return okRpc({ ok: true, deleted: true });
-          if (input.action === 'ratelimit') return okRpc({ ok: true, mode: input.mode, attempts: 100, succeeded: 100, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          if (input.action === 'ratelimit') return okRpc({ ok: true, mode: input.mode, attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          if (input.action === 'op-limit') return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, error: null });
           throw new Error(`Unexpected action: ${input.action}`);
         },
       });
@@ -299,6 +319,9 @@ test('2. KV write-ahead state exists before first fill, cleans up in finally on 
               return okRpc({ ok: true, keyBytes: 31, valueJsonBytes: 16 });
             }
             if (input.action === 'fill') {
+              if (input.keyPrefix === 'e_' || input.keyPrefix === 'p_') {
+                return okRpc({ ok: false, written: 0, keyBytesWritten: 0, valueJsonBytesWritten: 0, storageFull: true, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
+              }
               fillCalls++;
               if (fillCalls === 1) {
                 stateExistedBeforeFirstFill = existsSync(stateFile);
@@ -310,11 +333,11 @@ test('2. KV write-ahead state exists before first fill, cleans up in finally on 
               throw new Error('Simulated mid-fill network drop');
             }
             if (input.action === 'delete-range') {
-              if (input.count > 0) {
+              if (input.keyPrefix === 's_' && input.count > 0) {
                 deleteCounts.push(input.count);
-                // Force adaptive halving: fail first batch (size 32 -> capped at 50) with CPU timeout
+                // Force adaptive halving: fail first batch (size 32 -> capped at 50) with Wall timer exceeded!
                 if (deleteCounts.length === 1) {
-                  return errRpc('Terminated: CPU timer exceeded', { httpStatus: 500 });
+                  return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400 });
                 }
               }
               return okRpc({ ok: true, deleted: input.count || 1 });
@@ -411,14 +434,19 @@ test('3. KV post-cleanup ratelimit runs after verify-empty, manages rl key, hand
         printProbe: () => {},
         log: () => {},
         sleep: async (ms) => { sleeps.push(ms); },
-        env: { TGCLOUD_KV_MAX_MIB: '1', TGCLOUD_KV_MAX_SECONDS: '10' },
+        env: { TGCLOUD_KV_MAX_MIB: '1', TGCLOUD_KV_MAX_SECONDS: '10', TGCLOUD_KV_RL_MAX_CALLS: '100' },
         requestProbe: async (input) => {
           trace.push(input.mode ? `${input.action}:${input.mode}` : input.action);
           const common = handleCommonBoundaries(input);
           if (common) return common;
           if (input.action === 'sentinel-write') return okRpc({ ok: true, keyBytes: 31, valueJsonBytes: 16 });
-          if (input.action === 'fill') return okRpc({ ok: true, written: 16, keyBytesWritten: 448, valueJsonBytesWritten: 16 * 65_536, storageFull: false, error: null });
-          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: 100, returnedEntries: 16, returnedKeyBytes: 448, returnedValueJsonBytes: 1_048_576, returnedTotalBytes: 1_049_024, hasCursor: false });
+          if (input.action === 'fill') {
+            if (input.keyPrefix === 'e_' || input.keyPrefix === 'p_') {
+              return okRpc({ ok: false, written: 0, keyBytesWritten: 0, valueJsonBytesWritten: 0, storageFull: true, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
+            }
+            return okRpc({ ok: true, written: 16, keyBytesWritten: 448, valueJsonBytesWritten: 16 * 65_536, storageFull: false, error: null });
+          }
+          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: input.limit, returnedEntries: input.limit, returnedKeyBytes: 448, returnedValueJsonBytes: 1_048_576, returnedTotalBytes: 1_049_024, hasCursor: false });
           if (input.action === 'get-many-payload') return okRpc({ ok: true, hits: 16, totalKeyBytes: 448, totalValueJsonBytes: 1_048_576, totalCombinedBytes: 1_049_024 });
           if (input.action === 'delete-range') return okRpc({ ok: true, deleted: input.count || 1 });
           if (input.action === 'cleanup-prefix') return okRpc({ ok: true, found: 0, deleted: 0, cursor: null, rateLimited: false });
@@ -426,13 +454,17 @@ test('3. KV post-cleanup ratelimit runs after verify-empty, manages rl key, hand
           if (input.action === 'rl-setup') return okRpc({ ok: true, key: `${input.prefix}rl`, ttl: 120 });
           if (input.action === 'rl-teardown') return okRpc({ ok: true, deleted: true });
           if (input.action === 'ratelimit') {
+            assert.ok(input.budgetMs <= 1_800, 'ratelimit budgetMs must stay <= 1800ms');
             if (input.mode === 'consistent') {
-              return okRpc({ ok: true, mode: 'consistent', attempts: 100, succeeded: 42, rateLimited: false, retryAfter: null, stoppedByTimeBudget: true, crossBucket: null, error: null });
+              return okRpc({ ok: true, mode: 'consistent', attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: true, crossBucket: null, error: null });
             }
             if (input.mode === 'list') {
-              return okRpc({ ok: true, mode: 'list', attempts: 100, succeeded: 15, rateLimited: true, retryAfter: 120, stoppedByTimeBudget: false, crossBucket: { consistent: { ok: false, rateLimited: true } }, error: { type: 'RATE_LIMITED' } });
+              return okRpc({ ok: true, mode: 'list', attempts: input.attempts, succeeded: 15, rateLimited: true, retryAfter: 120, stoppedByTimeBudget: false, crossBucket: { consistent: { ok: false, rateLimited: true } }, error: { type: 'RATE_LIMITED' } });
             }
             throw new Error('entries ratelimit should have been skipped due to >65s retryAfter');
+          }
+          if (input.action === 'op-limit') {
+            return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, error: null });
           }
           throw new Error(`Unexpected action: ${input.action}`);
         },
@@ -465,13 +497,18 @@ test('3. KV post-cleanup ratelimit runs after verify-empty, manages rl key, hand
         printProbe: () => {},
         log: () => {},
         sleep: async (ms) => { sleeps.push(ms); },
-        env: { TGCLOUD_KV_MAX_MIB: '1', TGCLOUD_KV_MAX_SECONDS: '10' },
+        env: { TGCLOUD_KV_MAX_MIB: '1', TGCLOUD_KV_MAX_SECONDS: '10', TGCLOUD_KV_RL_MAX_CALLS: '100' },
         requestProbe: async (input) => {
           const common = handleCommonBoundaries(input);
           if (common) return common;
           if (input.action === 'sentinel-write') return okRpc({ ok: true, keyBytes: 31, valueJsonBytes: 16 });
-          if (input.action === 'fill') return okRpc({ ok: true, written: 16, keyBytesWritten: 448, valueJsonBytesWritten: 16 * 65_536, storageFull: false, error: null });
-          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: 100, returnedEntries: 16, returnedKeyBytes: 448, returnedValueJsonBytes: 1_048_576, returnedTotalBytes: 1_049_024, hasCursor: false });
+          if (input.action === 'fill') {
+            if (input.keyPrefix === 'e_' || input.keyPrefix === 'p_') {
+              return okRpc({ ok: false, written: 0, keyBytesWritten: 0, valueJsonBytesWritten: 0, storageFull: true, error: { type: 'LIMIT_EXCEEDED', parameters: { limit: 'kv_storage' } } });
+            }
+            return okRpc({ ok: true, written: 16, keyBytesWritten: 448, valueJsonBytesWritten: 16 * 65_536, storageFull: false, error: null });
+          }
+          if (input.action === 'entries-page-probe') return okRpc({ ok: true, requestedLimit: input.limit, returnedEntries: input.limit, returnedKeyBytes: 448, returnedValueJsonBytes: 1_048_576, returnedTotalBytes: 1_049_024, hasCursor: false });
           if (input.action === 'get-many-payload') return okRpc({ ok: true, hits: 16, totalKeyBytes: 448, totalValueJsonBytes: 1_048_576, totalCombinedBytes: 1_049_024 });
           if (input.action === 'delete-range') return okRpc({ ok: true, deleted: input.count || 1 });
           if (input.action === 'cleanup-prefix') return okRpc({ ok: true, found: 0, deleted: 0, cursor: null, rateLimited: false });
@@ -479,13 +516,16 @@ test('3. KV post-cleanup ratelimit runs after verify-empty, manages rl key, hand
           if (input.action === 'rl-setup' || input.action === 'rl-teardown') return okRpc({ ok: true, deleted: true });
           if (input.action === 'ratelimit') {
             if (input.mode === 'consistent') {
-              return okRpc({ ok: true, mode: 'consistent', attempts: 100, succeeded: 10, rateLimited: true, retryAfter: 10, stoppedByTimeBudget: false, crossBucket: {}, error: { type: 'RATE_LIMITED' } });
+              return okRpc({ ok: true, mode: 'consistent', attempts: input.attempts, succeeded: 10, rateLimited: true, retryAfter: 10, stoppedByTimeBudget: false, crossBucket: {}, error: { type: 'RATE_LIMITED' } });
             }
             if (input.mode === 'list') {
               // Null retryAfter must NOT coerce via Number(null) === 0 into a 1000ms sleep!
-              return okRpc({ ok: true, mode: 'list', attempts: 100, succeeded: 8, rateLimited: true, retryAfter: null, stoppedByTimeBudget: false, crossBucket: {}, error: { type: 'RATE_LIMITED' } });
+              return okRpc({ ok: true, mode: 'list', attempts: input.attempts, succeeded: 8, rateLimited: true, retryAfter: null, stoppedByTimeBudget: false, crossBucket: {}, error: { type: 'RATE_LIMITED' } });
             }
-            return okRpc({ ok: true, mode: 'entries', attempts: 100, succeeded: 100, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+            return okRpc({ ok: true, mode: 'entries', attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          }
+          if (input.action === 'op-limit') {
+            return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, error: null });
           }
           throw new Error(`Unexpected action: ${input.action}`);
         },
@@ -522,6 +562,9 @@ test('4. Cache phase handles canary < 3/3, TGCLOUD_CACHE_MAX_SECONDS time cap, g
         }
         if (input.action === 'canary-delete') return okRpc({ ok: true, deleted: true });
         if (input.action === 'fill') {
+          if (input.keyPrefix === 'p_') {
+            return okRpc({ ok: true, written: input.count, keyBytesWritten: input.count * 28, valueJsonBytesWritten: input.count * input.jsonBytes, storageFull: false, error: null });
+          }
           // Advance fake clock 16s on first fill so next loop hits 15s TGCLOUD_CACHE_MAX_SECONDS cap
           fakeClockMs += 16_000;
           return okRpc({ ok: true, written: 16, keyBytesWritten: 448, valueJsonBytesWritten: 16 * 65_536, storageFull: false, error: null });
@@ -530,7 +573,10 @@ test('4. Cache phase handles canary < 3/3, TGCLOUD_CACHE_MAX_SECONDS time cap, g
           return okRpc({ ok: true, checked: input.indices.length, present: input.indices.length, evicted: 0, firstEvictedIndex: null });
         }
         if (input.action === 'get-many-payload') {
-          return okRpc({ ok: true, requestedKeys: 16, hits: 16, totalKeyBytes: 448, totalValueJsonBytes: 1_048_576, totalCombinedBytes: 1_049_024 });
+          return okRpc({ ok: true, requestedKeys: input.count, hits: input.count, totalKeyBytes: 448, totalValueJsonBytes: 1_048_576, totalCombinedBytes: 1_049_024 });
+        }
+        if (input.action === 'op-limit') {
+          return okRpc({ ok: true, op: input.op, attempted: 100, succeeded: 100, rateLimited: false, limitExceeded: false, error: null });
         }
         if (input.action === 'delete-range') {
           cleanupCalled = true;
@@ -590,6 +636,15 @@ test('5. Tasks phase isolates endpoints validation, uses 120s CPU timeout, handl
           if (input.kind === 'cpu') {
             return okRpc({ iterations: input.iterations, checksum: 123 }, { serverMs: input.iterations / 1e6 });
           }
+          if (input.kind === 'wall-clock') {
+            if (input.mode === 'sdk-io' && input.allowFrozenToWallLimit) {
+              return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+            }
+            if (input.mode === 'sdk-io') {
+              return okRpc({ ok: true, calls: 200, clockAdvanced: true, clockFrozenAcrossAwait: false, stoppedReason: 'time-budget' }, { serverMs: 1502 });
+            }
+            return errRpc('Upstream unavailable', { httpStatus: 502 });
+          }
           throw new Error(`Unexpected tasks probe: ${JSON.stringify(input)}`);
         },
       });
@@ -598,8 +653,9 @@ test('5. Tasks phase isolates endpoints validation, uses 120s CPU timeout, handl
       assert.equal(validationCall.opts.moduleName, undefined, 'validation must run on default endpoints/capacityProbe');
 
       const cpuCalls = calls.filter(c => c.input.kind === 'cpu');
-      assert.equal(cpuCalls.length, 6);
+      assert.equal(cpuCalls.length, 8);
       assert.ok(cpuCalls.every(c => c.opts.moduleName === 'tasks/capacityProbe' && c.opts.timeoutMs === 120_000));
+      assert.equal(report.taskContext.wallClock.limitConfirmed, true);
 
       assert.equal(report.payloadSize.maskedByTaskNotFound, true);
       assert.equal(report.taskContext.directRunSupported, true);
@@ -834,6 +890,381 @@ test('8. CI workflow inline ESM cleanup guards handle cleaned, uncleaned, malfor
       await writeFile(target, '{truncated-json');
       assert.equal((await execFileAsync(process.execPath, ['--input-type=module', '-e', snippet], { cwd: dir })).stdout.trim(), 'yes');
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('9. Cache eviction never re-reads checked indices, computes exact surviving frontier capacity, and runs tail getMany after eviction', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-run-cache-lru-'));
+  const checkedIndices = [];
+  const actionsOrder = [];
+  let tailStartIndex = null;
+  // Simulate a 4 MiB (64-key) LRU cache: when keysWritten > 64, keys < (keysWritten - 64) are evicted.
+  let writtenCount = 0;
+  try {
+    const report = await runPhase('cache', {
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      printProbe: () => {},
+      log: () => {},
+      env: { TGCLOUD_CACHE_MAX_MIB: '8', TGCLOUD_CACHE_MAX_SECONDS: '60' },
+      requestProbe: async (input) => {
+        actionsOrder.push(input.action);
+        const common = handleCommonBoundaries(input);
+        if (common) return common;
+        if (input.action === 'canary-write' || input.action === 'canary-delete') return okRpc({ ok: true, deleted: true });
+        if (input.action === 'canary-read') return okRpc({ ok: true, hit: true, matches: true });
+        if (input.action === 'fill') {
+          if (input.keyPrefix === 'b_') writtenCount += input.count;
+          return okRpc({ ok: true, written: input.count, keyBytesWritten: input.count * 28, valueJsonBytesWritten: input.count * input.jsonBytes, storageFull: false, error: null });
+        }
+        if (input.action === 'probe-eviction') {
+          for (const idx of input.indices) checkedIndices.push(idx);
+          const oldestLive = Math.max(0, writtenCount - 64);
+          const evictedIndices = input.indices.filter(idx => idx < oldestLive);
+          return okRpc({
+            ok: true,
+            checked: input.indices.length,
+            present: input.indices.length - evictedIndices.length,
+            evicted: evictedIndices.length,
+            firstEvictedIndex: evictedIndices.length ? evictedIndices[0] : null,
+          });
+        }
+        if (input.action === 'get-many-payload') {
+          if (input.keyPrefix === 'b_') tailStartIndex = input.startIndex;
+          return okRpc({ ok: true, requestedKeys: input.count, hits: input.count, totalKeyBytes: 100, totalValueJsonBytes: input.count * 65536, totalCombinedBytes: input.count * 65536 + 100 });
+        }
+        if (input.action === 'op-limit') {
+          return okRpc({ ok: true, op: input.op, attempted: 200, succeeded: 200, rateLimited: false, limitExceeded: false, error: null });
+        }
+        if (input.action === 'delete-range') return okRpc({ ok: true, deleted: input.count || 1 });
+        throw new Error(`Unexpected action: ${input.action}`);
+      },
+    });
+
+    // Strict freshness: NO index was ever checked twice across checkpoints or binary search!
+    assert.equal(new Set(checkedIndices).size, checkedIndices.length, `Duplicate indices checked: ${checkedIndices.join(',')}`);
+    assert.equal(report.eviction.checkedFreshOnly, true);
+    assert.equal(report.eviction.evictionObserved, true);
+    assert.equal(report.eviction.limitConfirmed, true);
+    // Exact surviving capacity = (writtenCount - oldestSurvivingIndex) * 65536 = 64 * 65536 = 4 MiB!
+    assert.equal(report.eviction.estimatedCapacityBytes, 64 * 65_536);
+    assert.equal(report.eviction.evictionFrontier.survivingKeys, 64);
+    // get-many-payload on b_ ran AFTER eviction (tail keys)
+    const lastEvIdx = actionsOrder.lastIndexOf('probe-eviction');
+    const firstGmIdx = actionsOrder.indexOf('get-many-payload');
+    assert.ok(firstGmIdx > lastEvIdx, 'get-many-payload must run after eviction survey');
+    assert.equal(tailStartIndex, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. KV runs 100x16KiB entries probe with RATE_LIMITED retry, 64x32KiB IPC check, get-many-var exact byte search, and multi-call ratelimit bursts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-run-kv-full-'));
+  const sleeps = [];
+  let entriesSmallRetries = 0;
+  let rlConsistentCalls = 0;
+  try {
+    const report = await runPhase('kv', {
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      printProbe: () => {},
+      log: () => {},
+      sleep: async (ms) => { sleeps.push(ms); },
+      env: { TGCLOUD_KV_MAX_MIB: '8', TGCLOUD_KV_MAX_SECONDS: '30', TGCLOUD_KV_RL_MAX_CALLS: '1000', TGCLOUD_KV_RL_MAX_SECONDS: '15' },
+      requestProbe: async (input) => {
+        const common = handleCommonBoundaries(input);
+        if (common) return common;
+        if (input.action === 'sentinel-write') return okRpc({ ok: true, keyBytes: 31, valueJsonBytes: 16 });
+        if (input.action === 'fill') {
+          return okRpc({ ok: true, written: input.count, keyBytesWritten: input.count * 28, valueJsonBytesWritten: input.count * input.jsonBytes, storageFull: false, error: null });
+        }
+        if (input.action === 'entries-page-probe') {
+          if (input.subPrefix === 'e_' && entriesSmallRetries === 0) {
+            entriesSmallRetries++;
+            return okRpc({ ok: false, rateLimited: true, retryAfter: 1, error: { type: 'RATE_LIMITED', parameters: { retry_after: 1 } } });
+          }
+          if (input.subPrefix === 'e_') {
+            return okRpc({ ok: true, requestedLimit: 100, returnedEntries: 64, returnedKeyBytes: 1792, returnedValueJsonBytes: 64 * 16_384, returnedTotalBytes: 64 * 16_384 + 1792, hasCursor: true, rateLimited: false });
+          }
+          if (input.limit >= 32) {
+            return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ ok: true, requestedLimit: input.limit, returnedEntries: input.limit, returnedKeyBytes: input.limit * 28, returnedValueJsonBytes: input.limit * 65_536, returnedTotalBytes: input.limit * 65_564, hasCursor: true, rateLimited: false });
+        }
+        if (input.action === 'get-many-payload') {
+          const valSize = input.keyPrefix === 'p_' ? 32_768 : 65_536;
+          if (input.count * valSize >= 2 * 1024 * 1024) {
+            return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ ok: true, requestedKeys: input.count, hits: input.count, totalKeyBytes: input.count * 28, totalValueJsonBytes: input.count * valSize, totalCombinedBytes: input.count * (valSize + 28) });
+        }
+        if (input.action === 'get-many-var') {
+          const total = 31 * 65_536 + input.varJsonBytes;
+          if (total >= 2_090_000) {
+            return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ ok: true, requestedKeys: 32, hits: 32, totalKeyBytes: 900, totalValueJsonBytes: total, totalCombinedBytes: total + 900 });
+        }
+        if (input.action === 'delete-range') return okRpc({ ok: true, deleted: input.count || 1 });
+        if (input.action === 'cleanup-prefix') return okRpc({ ok: true, found: 0, deleted: 0, cursor: null, rateLimited: false });
+        if (input.action === 'verify-empty') return okRpc({ ok: true, empty: true, remaining: 0, sample: [], rateLimited: false });
+        if (input.action === 'rl-setup' || input.action === 'rl-teardown') return okRpc({ ok: true, deleted: true });
+        if (input.action === 'ratelimit') {
+          if (input.mode === 'consistent') {
+            rlConsistentCalls++;
+            if (rlConsistentCalls === 1) {
+              return okRpc({ ok: true, mode: 'consistent', attempts: input.attempts, succeeded: 500, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+            }
+            return okRpc({ ok: true, mode: 'consistent', attempts: input.attempts, succeeded: 120, rateLimited: true, retryAfter: 2, stoppedByTimeBudget: false, crossBucket: { list: { ok: true, rateLimited: false } }, error: { type: 'RATE_LIMITED' } });
+          }
+          if (input.mode === 'list') {
+            return okRpc({ ok: true, mode: 'list', attempts: input.attempts, succeeded: input.attempts, rateLimited: false, retryAfter: null, stoppedByTimeBudget: false, crossBucket: null, error: null });
+          }
+          return okRpc({ ok: true, mode: 'entries', attempts: input.attempts, succeeded: 2, rateLimited: true, retryAfter: 1, stoppedByTimeBudget: false, crossBucket: { consistent: { ok: true, rateLimited: false }, list: { ok: true, rateLimited: false } }, error: { type: 'RATE_LIMITED' } });
+        }
+        if (input.action === 'op-limit') {
+          return okRpc({ ok: true, op: input.op, attempted: 500, succeeded: 500, rateLimited: false, limitExceeded: false, error: null });
+        }
+        throw new Error(`Unexpected action: ${input.action}`);
+      },
+    });
+
+    assert.equal(report.entriesSmallValueProbe.returnedEntries, 64);
+    assert.equal(report.entriesSmallValueProbe.truncated, true);
+    assert.equal(report.entriesLimitSweep.largestPassingLimit, 31);
+    assert.equal(report.entriesLimitSweep.smallestFailingLimit, 32);
+    assert.equal(report.ipcByteVsCount.largestPassingKeys, 63);
+    assert.equal(report.ipcByteVsCount.smallestFailingKeys, 64);
+    assert.equal(report.getManyExactBytes.limitHit, true);
+    assert.ok(report.getManyExactBytes.largestPassingValueBytes < 2_090_000);
+    assert.equal(report.rateLimits.consistent.invocations, 2);
+    assert.equal(report.rateLimits.consistent.succeeded, 620);
+    assert.equal(report.rateLimits.consistent.rateLimited, true);
+    assert.equal(report.rateLimits.list.succeeded, 1000);
+    assert.ok(sleeps.includes(2000), 'Must sleep after entries RATE_LIMITED');
+    assert.ok(sleeps.includes(3000), 'Must sleep after consistent retryAfter=2');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('11. Parallel phase records non-429 execution failures cleanly and runs lightweight noop /manage/run 429 burst with cooldown', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-run-parallel-'));
+  const sleeps = [];
+  try {
+    const res = await runPhase('parallel', {
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      printProbe: () => {},
+      log: () => {},
+      sleep: async (ms) => { sleeps.push(ms); },
+      requestProbe: async (input) => {
+        if (input.kind === 'cpu') {
+          if (input.concurrency === 16 && input.job === 6) {
+            return errRpc('Script execution failed', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ iterations: 250_000_000, checksum: 2259342271 }, { serverMs: 370 });
+        }
+        if (input.kind === 'noop') {
+          if (input.concurrency === 32 && input.job >= 20) {
+            return {
+              ok: false,
+              httpStatus: 429,
+              error: 'Too many requests',
+              errorType: 'RATE_LIMITED',
+              parameters: { retry_after: 4 },
+            };
+          }
+          return okRpc({ ok: true }, { serverMs: 5 });
+        }
+        throw new Error(`Unexpected parallel input: ${JSON.stringify(input)}`);
+      },
+    });
+
+    assert.equal(res.manageRateLimit.rateLimited, true);
+    assert.equal(res.manageRateLimit.firstRateLimitConcurrency, 32);
+    assert.equal(res.manageRateLimit.retryAfter, 4);
+    assert.deepEqual(sleeps, [5000]);
+    const parallelJson = JSON.parse(await readFile(join(dir, 'parallel.json'), 'utf8'));
+    const batch16 = parallelJson.find(b => b.concurrency === 16);
+    assert.ok(batch16, 'parallel.json must record concurrency 16 batch');
+    assert.equal(batch16.results.filter(r => !r.ok).length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('12. Storage & sqlite phases run pre-probe accounting, early-stop SQLite boundary sweeps, and clean up safely', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-run-sqlite-'));
+  const calls = [];
+  try {
+    const state = await runPhase('storage', {
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      printProbe: () => {},
+      log: () => {},
+      requestProbe: async (input) => {
+        calls.push(input);
+        if (input.kind === 'sql-accounting') {
+          return okRpc({ ok: true, tableCount: 2, indexCount: 1, totalRows: 5, totalApproxDataBytes: 512, allExact: true, tables: [] });
+        }
+        if (input.kind === 'sql-limits' && input.action === 'variables') {
+          return input.count <= 999
+            ? okRpc({ ok: true, count: input.count })
+            : okRpc({ ok: false, count: input.count, error: { message: 'too many SQL variables' } });
+        }
+        if (input.kind === 'sql-limits' && input.action === 'all-bytes') {
+          return input.rows <= 31
+            ? okRpc({ ok: true, rowsReturned: input.rows, totalPayloadBytes: input.rows * input.cellBytes })
+            : errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        if (input.kind === 'sql-limits' && input.action === 'all-rows') {
+          return input.rows <= 50_000
+            ? okRpc({ ok: true, rowsReturned: input.rows })
+            : errRpc('Terminated: CPU timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        if (input.kind === 'sql-limits' && (input.action === 'cell-size-expr' || input.action === 'cell-size-table')) {
+          return input.bytes <= 16 * 1024 * 1024
+            ? okRpc({ ok: true, measuredBytes: input.bytes })
+            : okRpc({ ok: false, error: { message: 'string or blob too big' } });
+        }
+        if (input.kind === 'storage' && input.action === 'create') return okRpc({ created: input.table });
+        if (input.kind === 'storage' && input.action === 'fill') {
+          return errRpc('Sqlite query failed (commit) [13] database or disk is full', { httpStatus: 400 });
+        }
+        if (input.kind === 'storage' && input.action === 'status') return okRpc({ rows: 16, payloadBytes: 1048576 });
+        if (input.kind === 'storage' && input.action === 'drop') return okRpc({ dropped: input.table });
+        if (input.kind === 'sql' && input.query === 'tables') return okRpc([]);
+        throw new Error(`Unexpected storage input: ${JSON.stringify(input)}`);
+      },
+    });
+
+    assert.equal(state.cleaned, true);
+    assert.equal(state.preExistingDb.totalApproxDataBytes, 512);
+    const sqliteReport = JSON.parse(await readFile(join(dir, 'sqlite-limits.json'), 'utf8'));
+    assert.equal(sqliteReport.variables.largestPassingCount, 999);
+    assert.equal(sqliteReport.variables.smallestFailingCount, 1000);
+    assert.equal(sqliteReport.allBytes.largestPassingRows, 31);
+    assert.equal(sqliteReport.allBytes.smallestFailingRows, 32);
+    assert.equal(sqliteReport.allBytes.wallTimerExceeded, true);
+    assert.equal(sqliteReport.cellSizeTable.blob.largestPassingBytes, 16 * 1024 * 1024);
+    // Early-stop check: all-bytes must NOT have tested 64 or 128 rows after failing at 32!
+    const allBytesRowsTested = calls.filter(c => c.kind === 'sql-limits' && c.action === 'all-bytes' && c.mode === 'blob').map(c => c.rows);
+    assert.equal(allBytesRowsTested.includes(64), false);
+    assert.equal(allBytesRowsTested.includes(128), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('13. Sandbox phase and buffer-limit discover separate Wall timer from fetch rejections and discover exact ArrayBuffer & Wasm ceilings', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tg-run-sandbox-'));
+  try {
+    const sandbox = await runPhase('sandbox', {
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      printProbe: () => {},
+      log: () => {},
+      requestProbe: async (input, opts = {}) => {
+        if (input.kind === 'wall-clock' && input.mode === 'sdk-io') {
+          if (input.allowFrozenToWallLimit) {
+            return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ ok: true, calls: 400, clockAdvanced: true, clockFrozenAcrossAwait: false, stoppedReason: 'time-budget' }, { serverMs: 1510 });
+        }
+        if (input.kind === 'wall-clock' && input.mode === 'fetch-delay') {
+          if (input.url.endsWith('/delay/2')) return okRpc({ ok: true, status: 200, elapsedMs: 2010, clockAdvanced: true }, { serverMs: 2015 });
+          return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        if (input.kind === 'echo-size') {
+          return input.payload.length <= 1_048_576
+            ? okRpc({ ok: true, payloadChars: input.payload.length })
+            : errRpc('Payload too large', { httpStatus: 413 });
+        }
+        if (opts.customSource) {
+          return opts.customSource.length <= 524_288
+            ? okRpc({ ok: true })
+            : errRpc('Source too large', { httpStatus: 413 });
+        }
+        if (input.kind === 'return-size') {
+          return input.bytes <= 2_097_152
+            ? okRpc({ d: 'ok' })
+            : errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        if (input.kind === 'console-probe') {
+          if (input.mode === 'single-line') {
+            const truncated = input.chars > 4096;
+            return okRpc({ ok: true }, {
+              logStats: { count: 1, truncatedCount: truncated ? 1 : 0, totalChars: Math.min(input.chars, 4096), totalUtf8Bytes: Math.min(input.chars, 4096), firstEntry: { truncated, chars: Math.min(input.chars, 4096) } },
+            });
+          }
+          if (input.mode === 'entry-count') {
+            const cap = Math.min(input.count, 500);
+            return okRpc({ ok: true }, { logStats: { count: cap, truncatedCount: 0, totalChars: cap * 4, totalUtf8Bytes: cap * 4 } });
+          }
+          return okRpc({ ok: true }, { logStats: { count: input.count, truncatedCount: 0, totalChars: input.count * input.lineChars, totalUtf8Bytes: input.count * input.lineChars } });
+        }
+        if (input.kind === 'fetch-probe' && input.action === 'ssrf-check') {
+          return okRpc({ ok: true, results: [{ url: 'http://127.0.0.1/', blocked: true, error: { message: 'Blocked' } }] });
+        }
+        if (input.kind === 'fetch-probe' && input.action === 'single') {
+          if (input.url.includes('/redirect/21')) {
+            return okRpc({ ok: false, platformRejection: true, httpStatus: null, error: { message: 'Too many redirects' } });
+          }
+          if (input.method === 'POST' && input.bodyBytes >= 2 * 1024 * 1024) {
+            return okRpc({ ok: false, platformRejection: false, httpStatus: 413, error: null });
+          }
+          return okRpc({ ok: true, platformRejection: false, httpStatus: 200 });
+        }
+        if (input.kind === 'fetch-probe' && input.action === 'burst') {
+          if (input.count >= 50) {
+            return errRpc('Terminated: Wall timer exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+          }
+          return okRpc({ ok: true, attempted: input.count, succeeded: input.count, platformErrorCount: 0, httpStatusCounts: { '200': input.count } });
+        }
+        throw new Error(`Unexpected sandbox input: ${JSON.stringify(input)}`);
+      },
+    });
+
+    assert.equal(sandbox.wallClock.limitConfirmed, true);
+    assert.equal(sandbox.manageRunPayloads.argsSize.limitConfirmed, true);
+    assert.equal(sandbox.manageRunPayloads.sourcesSize.limitConfirmed, true);
+    assert.equal(sandbox.manageRunPayloads.returnSize.wallTimerExceeded, true);
+    assert.equal(sandbox.consoleLogs.singleLine.truncatedAtChars, 4096);
+    assert.equal(sandbox.consoleLogs.entryCount.maxCapturedEntries, 500);
+    assert.equal(sandbox.outboundFetch.redirects.largestPassingHops, 20);
+    assert.equal(sandbox.outboundFetch.redirects.failOutcomeClass, 'platform_rejection');
+    assert.equal(sandbox.outboundFetch.burst.largestCleanBurst, 20);
+    assert.equal(sandbox.outboundFetch.burst.failOutcomeClass, 'wall_timer_exceeded');
+    assert.equal(sandbox.outboundFetch.requestBody.failOutcomeClass, 'upstream_http_error');
+    assert.equal(sandbox.outboundFetch.requestBody.failHttpStatus, 413);
+
+    // Also test buffer-limit.mjs discoverBuffers()
+    const bufReport = await discoverBuffers({
+      reportsDir: dir,
+      probeAppId: async () => 'app1',
+      log: () => {},
+      requestProbe: async (input) => {
+        if (input.kind === 'binary') {
+          return input.bytes <= 127 * 1024 * 1024
+            ? okRpc({ totalBytes: input.bytes, count: 1 })
+            : errRpc('Terminated: Memory limit exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        if (input.kind === 'wasm-memory') {
+          return input.pages <= 2032
+            ? okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: input.pages * 16 })
+            : errRpc('Terminated: Memory limit exceeded', { httpStatus: 400, errorType: 'CODE_RUN_FAILED' });
+        }
+        throw new Error(`Unexpected buffer discover input: ${JSON.stringify(input)}`);
+      },
+    });
+    assert.equal(bufReport.arrayBuffer.edges.largestPassingBytes, 127 * 1024 * 1024);
+    assert.equal(bufReport.arrayBuffer.fill.largestPassingBytes, 127 * 1024 * 1024);
+    assert.equal(bufReport.wasmMemory.largestPassingPages, 2032);
+    assert.equal(bufReport.wasmMemory.smallestFailingPages, 2033);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

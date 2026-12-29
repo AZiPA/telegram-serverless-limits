@@ -7,11 +7,129 @@ function integer(value, minimum, maximum) {
   return value;
 }
 
+const ALLOWED_KEY_PREFIXES = ['b_', 's_', 'r_', 'p_', 'e_'];
+
 function assertProbePrefix(prefix) {
   if (typeof prefix !== 'string' || !/^__tg_probe_[a-f0-9]{12}:$/.test(prefix)) {
     throw new Error('Invalid probe key prefix');
   }
   return prefix;
+}
+
+function assertProbeTableName(table) {
+  if (typeof table !== 'string' || !/^__tg_probe_[a-f0-9]{12}$/.test(table)) {
+    throw new Error('Invalid probe table name');
+  }
+  return table;
+}
+
+function assertHttpsUrl(url) {
+  if (typeof url !== 'string' || !/^https:\/\/[^\s]{1,2000}$/.test(url)) {
+    throw new Error('Expected a valid https:// URL');
+  }
+  return url;
+}
+
+function createClockGuard(
+  startedAt,
+  budgetMs,
+  { frozenDetectCalls = 50, frozenCapCalls = 250, allowFrozenToWallLimit = false } = {},
+) {
+  let calls = 0;
+  let clockAdvanced = false;
+  let clockFrozenAcrossAwait = false;
+  return {
+    tick(increment = 1) {
+      calls += increment;
+      const now = Date.now();
+      if (now > startedAt) {
+        clockAdvanced = true;
+      } else if (calls >= frozenDetectCalls) {
+        clockFrozenAcrossAwait = true;
+      }
+    },
+    shouldStop() {
+      const now = Date.now();
+      if (now > startedAt) {
+        clockAdvanced = true;
+        return now - startedAt >= budgetMs ? 'time-budget' : null;
+      }
+      if (!allowFrozenToWallLimit && clockFrozenAcrossAwait && calls >= frozenCapCalls) {
+        return 'clock-frozen-cap';
+      }
+      return null;
+    },
+    state() {
+      const endedAt = Date.now();
+      if (endedAt > startedAt) clockAdvanced = true;
+      return {
+        endedAt,
+        elapsedMs: endedAt - startedAt,
+        clockAdvanced,
+        clockFrozenAcrossAwait: !clockAdvanced && clockFrozenAcrossAwait,
+      };
+    },
+  };
+}
+
+function parseColumnsFromCreateSql(createSql) {
+  if (typeof createSql !== 'string') return [];
+  const start = createSql.indexOf('(');
+  const end = createSql.lastIndexOf(')');
+  if (start === -1 || end <= start) return [];
+  const body = createSql.slice(start + 1, end);
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let current = '';
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        if (body[i + 1] === quote) {
+          current += body[++i];
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      current += ch;
+    } else if (ch === '[') {
+      quote = ']';
+      current += ch;
+    } else if (ch === '(') {
+      depth++;
+      current += ch;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if (ch === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  const cols = [];
+  for (const part of parts) {
+    if (/^(?:PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY|CONSTRAINT)\b/i.test(part)) continue;
+    let match;
+    if ((match = part.match(/^"((?:""|[^"])+)"/))) {
+      cols.push(match[1].replace(/""/g, '"'));
+    } else if ((match = part.match(/^`((?:``|[^`])+)`/))) {
+      cols.push(match[1].replace(/``/g, '`'));
+    } else if ((match = part.match(/^\[([^\]]+)\]/))) {
+      cols.push(match[1]);
+    } else if ((match = part.match(/^([A-Za-z_][A-Za-z0-9_$]*)/))) {
+      cols.push(match[1]);
+    }
+  }
+  return cols;
 }
 
 function assertFakeTaskName(name) {
@@ -308,7 +426,7 @@ async function runStoreProbe(store, kind, input, startedAt) {
     const count = integer(input.count, 1, 32);
     const jsonBytes = integer(input.jsonBytes, 16, 65_536);
     const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
-    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    if (!ALLOWED_KEY_PREFIXES.includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
     const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
     const opts = ttl === undefined ? undefined : { ttl };
     const value = buildJsonString(jsonBytes, 'ascii');
@@ -355,7 +473,7 @@ async function runStoreProbe(store, kind, input, startedAt) {
     const startIndex = integer(input.startIndex ?? 0, 0, 1_000_000);
     const count = integer(input.count, 1, 100);
     const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
-    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    if (!ALLOWED_KEY_PREFIXES.includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
     const keys = Array.from({ length: count }, (_, i) => `${prefix}${keyPrefix}${startIndex + i}`);
     try {
       const values = await store.getMany(keys);
@@ -400,11 +518,152 @@ async function runStoreProbe(store, kind, input, startedAt) {
     }
   }
 
+  if (input.action === 'get-many-var') {
+    const baseKeyPrefix = input.baseKeyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
+    if (!ALLOWED_KEY_PREFIXES.includes(baseKeyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    const baseStartIndex = integer(input.baseStartIndex ?? 0, 0, 1_000_000);
+    const baseCount = integer(input.baseCount ?? 31, 1, 99);
+    const varSuffix = input.varSuffix ?? 'p_var';
+    if (typeof varSuffix !== 'string' || !/^[A-Za-z0-9_.-]{1,32}$/.test(varSuffix)) {
+      throw new Error('Invalid var key suffix');
+    }
+    const varJsonBytes = integer(input.varJsonBytes, 2, 65_536);
+    const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
+    const opts = ttl === undefined ? undefined : { ttl };
+    const varKey = `${prefix}${varSuffix}`;
+    const varValue = buildJsonString(varJsonBytes, 'ascii');
+    const keys = Array.from({ length: baseCount }, (_, i) => `${prefix}${baseKeyPrefix}${baseStartIndex + i}`);
+    keys.push(varKey);
+    try {
+      if (opts) await store.set(varKey, varValue, opts);
+      else await store.set(varKey, varValue);
+      const values = await store.getMany(keys);
+      if (!Array.isArray(values)) {
+        throw new Error('getMany did not return an array');
+      }
+      let hits = 0;
+      let totalValueJsonBytes = 0;
+      let totalKeyBytes = 0;
+      for (let i = 0; i < keys.length; i++) {
+        if (values[i] !== null && values[i] !== undefined) {
+          hits++;
+          totalKeyBytes += utf8ByteLength(keys[i]);
+          totalValueJsonBytes += jsonByteLength(values[i]);
+        }
+      }
+      return {
+        startedAt,
+        kind,
+        action: 'get-many-var',
+        baseCount,
+        varJsonBytes,
+        requestedKeys: keys.length,
+        hits,
+        totalKeyBytes,
+        totalValueJsonBytes,
+        totalCombinedBytes: totalKeyBytes + totalValueJsonBytes,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'get-many-var',
+        baseCount,
+        varJsonBytes,
+        requestedKeys: keys.length,
+        hits: 0,
+        totalKeyBytes: 0,
+        totalValueJsonBytes: 0,
+        totalCombinedBytes: 0,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.action === 'op-limit') {
+    const op = input.op ?? 'get';
+    if (!['get', 'set'].includes(op)) throw new Error('Unknown op-limit operation');
+    const maxOps = integer(input.maxOps ?? 2_000, 1, 5_000);
+    const concurrency = integer(input.concurrency ?? 10, 1, 20);
+    const budgetMs = integer(input.budgetMs ?? 1_800, 100, 2_200);
+    const frozenCapCalls = integer(input.frozenCapCalls ?? 250, 10, 2_000);
+    const ttl = integer(input.ttl ?? 60, 60, 2_592_000);
+    const key = `${prefix}oplim`;
+    const guard = createClockGuard(startedAt, budgetMs, { frozenDetectCalls: 50, frozenCapCalls });
+    let attempted = 0;
+    let succeeded = 0;
+    let rateLimited = false;
+    let limitExceeded = false;
+    let retryAfter = null;
+    let stopReason = null;
+    let lastError = null;
+    try {
+      if (op === 'get') {
+        await store.set(key, { ok: 1 }, { ttl });
+      }
+      while (attempted < maxOps) {
+        stopReason = guard.shouldStop();
+        if (stopReason) break;
+        const batchSize = Math.min(concurrency, maxOps - attempted);
+        const promises = [];
+        for (let i = 0; i < batchSize; i++) {
+          promises.push(op === 'get' ? store.get(key) : store.set(key, { n: attempted + i }, { ttl }));
+        }
+        const settled = await Promise.allSettled(promises);
+        attempted += batchSize;
+        guard.tick(batchSize);
+        let batchFailed = false;
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') {
+            succeeded++;
+          } else if (!batchFailed) {
+            batchFailed = true;
+            const err = outcome.reason;
+            lastError = serializeSdkError(err);
+            rateLimited = err?.type === 'RATE_LIMITED';
+            limitExceeded = err?.type === 'LIMIT_EXCEEDED';
+            retryAfter = toJsonSafe(err?.parameters?.retry_after ?? null) ?? null;
+          }
+        }
+        if (batchFailed) break;
+      }
+    } catch (error) {
+      lastError = serializeSdkError(error);
+      rateLimited = error?.type === 'RATE_LIMITED';
+      limitExceeded = error?.type === 'LIMIT_EXCEEDED';
+      retryAfter = toJsonSafe(error?.parameters?.retry_after ?? null) ?? null;
+    } finally {
+      try { await store.delete(key); } catch {}
+    }
+    return {
+      startedAt,
+      ...guard.state(),
+      kind,
+      action: 'op-limit',
+      op,
+      concurrency,
+      maxOps,
+      budgetMs,
+      attempted,
+      succeeded,
+      rateLimited,
+      limitExceeded,
+      retryAfter,
+      stoppedByTimeBudget: stopReason === 'time-budget',
+      stoppedByFrozenClock: stopReason === 'clock-frozen-cap',
+      ok: lastError === null,
+      error: lastError,
+    };
+  }
+
   if (input.action === 'delete-range' || (kind === 'cache' && input.action === 'cleanup')) {
     const startIndex = integer(input.startIndex ?? 0, 0, 1_000_000);
     const count = integer(input.count ?? 0, 0, 100);
     const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
-    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    if (!ALLOWED_KEY_PREFIXES.includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
     const extraSuffixes = input.extraSuffixes ?? [];
     if (!Array.isArray(extraSuffixes) || extraSuffixes.length > 10) {
       throw new Error('extraSuffixes must be an array of at most 10 strings');
@@ -536,8 +795,13 @@ async function runStoreProbe(store, kind, input, startedAt) {
 
   if (input.action === 'entries-page-probe') {
     const limit = integer(input.limit ?? 100, 1, 100);
+    const subPrefix = input.subPrefix ?? '';
+    if (subPrefix !== '' && !ALLOWED_KEY_PREFIXES.includes(subPrefix)) {
+      throw new Error('Invalid entries sub-prefix');
+    }
+    const scanPrefix = `${prefix}${subPrefix}`;
     try {
-      const res = await store.entries({ prefix, limit });
+      const res = await store.entries({ prefix: scanPrefix, limit });
       const entries = Array.isArray(res?.entries) ? res.entries : [];
       let returnedKeyBytes = 0;
       let returnedValueJsonBytes = 0;
@@ -549,12 +813,15 @@ async function runStoreProbe(store, kind, input, startedAt) {
         startedAt,
         kind,
         action: 'entries-page-probe',
+        subPrefix: subPrefix || null,
         requestedLimit: limit,
         returnedEntries: entries.length,
         returnedKeyBytes,
         returnedValueJsonBytes,
         returnedTotalBytes: returnedKeyBytes + returnedValueJsonBytes,
         hasCursor: res?.cursor != null,
+        rateLimited: false,
+        retryAfter: null,
         ok: true,
         error: null,
       };
@@ -563,12 +830,15 @@ async function runStoreProbe(store, kind, input, startedAt) {
         startedAt,
         kind,
         action: 'entries-page-probe',
+        subPrefix: subPrefix || null,
         requestedLimit: limit,
         returnedEntries: 0,
         returnedKeyBytes: 0,
         returnedValueJsonBytes: 0,
         returnedTotalBytes: 0,
         hasCursor: null,
+        rateLimited: error?.type === 'RATE_LIMITED',
+        retryAfter: toJsonSafe(error?.parameters?.retry_after ?? null) ?? null,
         ok: false,
         error: serializeSdkError(error),
       };
@@ -683,8 +953,10 @@ async function runStoreProbe(store, kind, input, startedAt) {
   if (input.action === 'ratelimit') {
     const mode = input.mode;
     if (!['consistent', 'list', 'entries'].includes(mode)) throw new Error('Unknown ratelimit mode');
-    const attempts = integer(input.attempts ?? 100, 1, 200);
-    const budgetMs = integer(input.budgetMs ?? 15_000, 100, 25_000);
+    const attempts = integer(input.attempts ?? 500, 1, 1_000);
+    const budgetMs = integer(input.budgetMs ?? 1_800, 100, 2_200);
+    const frozenCapCalls = integer(input.frozenCapCalls ?? 250, 10, 1_000);
+    const guard = createClockGuard(startedAt, budgetMs, { frozenDetectCalls: 50, frozenCapCalls });
     const callMode = (m) => {
       if (m === 'consistent') return store.get(`${prefix}rl`, { consistent: true });
       if (m === 'list') return store.list({ prefix, limit: 1 });
@@ -693,17 +965,16 @@ async function runStoreProbe(store, kind, input, startedAt) {
     let succeeded = 0;
     let rateLimited = false;
     let retryAfter = null;
-    let stoppedByTimeBudget = false;
+    let stopReason = null;
     let crossBucket = null;
     let lastError = null;
     for (let i = 0; i < attempts; i++) {
-      if (Date.now() - startedAt >= budgetMs) {
-        stoppedByTimeBudget = true;
-        break;
-      }
+      stopReason = guard.shouldStop();
+      if (stopReason) break;
       try {
         await callMode(mode);
         succeeded++;
+        guard.tick(1);
       } catch (error) {
         lastError = serializeSdkError(error);
         if (error?.type === 'RATE_LIMITED') {
@@ -730,14 +1001,17 @@ async function runStoreProbe(store, kind, input, startedAt) {
     }
     return {
       startedAt,
+      ...guard.state(),
       kind,
       action: 'ratelimit',
       mode,
       attempts,
+      budgetMs,
       succeeded,
       rateLimited,
       retryAfter,
-      stoppedByTimeBudget,
+      stoppedByTimeBudget: stopReason === 'time-budget',
+      stoppedByFrozenClock: stopReason === 'clock-frozen-cap',
       crossBucket,
       ok: true,
       error: lastError,
@@ -911,10 +1185,8 @@ export default async function (input, ctx = {}) {
   }
 
   if (input.kind === 'storage') {
-    if (typeof input.table !== 'string' || !/^__tg_probe_[a-f0-9]{12}$/.test(input.table)) {
-      throw new Error('Invalid probe table name');
-    }
-    const name = `"${input.table}"`;
+    const table = assertProbeTableName(input.table);
+    const name = `"${table}"`;
     if (input.action === 'check') {
       await sdk.db.run(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)`);
       try {
@@ -999,6 +1271,652 @@ export default async function (input, ctx = {}) {
       }
     }
     throw new Error('Unknown tasks action');
+  }
+
+  if (input.kind === 'noop') {
+    return { startedAt, kind: 'noop', ok: true };
+  }
+
+  if (input.kind === 'echo-size') {
+    if (typeof input.payload !== 'string') throw new Error('Expected payload string');
+    return {
+      startedAt,
+      kind: 'echo-size',
+      payloadChars: input.payload.length,
+      payloadUtf8Bytes: utf8ByteLength(input.payload),
+      ok: true,
+    };
+  }
+
+  if (input.kind === 'return-size') {
+    const bytes = integer(input.bytes, 16, 32 * 1024 * 1024);
+    return { d: 'a'.repeat(bytes - 8) };
+  }
+
+  if (input.kind === 'console-probe') {
+    const mode = input.mode;
+    if (mode === 'single-line') {
+      const chars = integer(input.chars, 1, 262_144);
+      console.log('x'.repeat(chars));
+      return { startedAt, kind: 'console-probe', mode, chars, ok: true };
+    }
+    if (mode === 'entry-count') {
+      const count = integer(input.count, 1, 20_000);
+      for (let i = 0; i < count; i++) console.log(i);
+      return { startedAt, kind: 'console-probe', mode, count, ok: true };
+    }
+    if (mode === 'total-bytes') {
+      const count = integer(input.count, 1, 5_000);
+      const lineChars = integer(input.lineChars, 1, 16_384);
+      const line = 'y'.repeat(lineChars);
+      for (let i = 0; i < count; i++) console.log(line);
+      return { startedAt, kind: 'console-probe', mode, count, lineChars, emittedChars: count * lineChars, ok: true };
+    }
+    throw new Error('Unknown console-probe mode');
+  }
+
+  if (input.kind === 'wasm-memory') {
+    if (typeof globalThis.WebAssembly?.Memory !== 'function') {
+      return { startedAt, kind: 'wasm-memory', available: false, ok: false, error: serializeSdkError(new Error('WebAssembly.Memory unavailable')) };
+    }
+    const pages = integer(input.pages, 1, 65_536);
+    const mode = input.mode ?? 'initial';
+    if (!['initial', 'grow'].includes(mode)) throw new Error('Unknown wasm-memory mode');
+    const touch = input.touch ?? 'edges';
+    if (!['none', 'edges', 'fill'].includes(touch)) throw new Error('Unknown wasm-memory touch mode');
+    const expectedBytes = pages * 65_536;
+    try {
+      let mem;
+      if (mode === 'grow') {
+        mem = new WebAssembly.Memory({ initial: 1 });
+        if (pages > 1) mem.grow(pages - 1);
+      } else {
+        mem = new WebAssembly.Memory({ initial: pages });
+      }
+      const actualByteLength = mem.buffer.byteLength;
+      if (actualByteLength !== expectedBytes) {
+        throw new Error(`Unexpected Wasm memory byteLength: ${actualByteLength} !== ${expectedBytes}`);
+      }
+      let verifiedPages = 0;
+      if (touch === 'edges') {
+        const view = new Uint8Array(mem.buffer);
+        view[0] = 0xa5;
+        view[actualByteLength - 1] = 0x5a;
+        if (view[0] !== 0xa5 || view[actualByteLength - 1] !== 0x5a) {
+          throw new Error('Wasm memory edge verification failed');
+        }
+      } else if (touch === 'fill') {
+        for (let offset = 0; offset < actualByteLength; offset += 16 * 1024 * 1024) {
+          const chunkLen = Math.min(16 * 1024 * 1024, actualByteLength - offset);
+          const view = new Uint8Array(mem.buffer, offset, chunkLen);
+          view.fill(0xa5);
+          for (let i = 0; i < view.length; i += 4096) {
+            if (view[i] !== 0xa5) throw new Error('Wasm memory page verification failed');
+            verifiedPages++;
+          }
+        }
+      }
+      return {
+        startedAt,
+        kind: 'wasm-memory',
+        available: true,
+        pages,
+        bytes: expectedBytes,
+        mode,
+        touch,
+        actualByteLength,
+        verifiedPages,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind: 'wasm-memory',
+        available: true,
+        pages,
+        bytes: expectedBytes,
+        mode,
+        touch,
+        actualByteLength: null,
+        verifiedPages: 0,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.kind === 'wall-clock') {
+    const mode = input.mode ?? 'sdk-io';
+    if (mode === 'sdk-io') {
+      const op = input.op ?? 'cache-get';
+      if (!['cache-get', 'db-select'].includes(op)) throw new Error('Unknown wall-clock sdk-io op');
+      const targetMs = integer(input.targetMs ?? 1_500, 100, 60_000);
+      const maxCalls = integer(input.maxCalls ?? 25_000, 1, 50_000);
+      const allowFrozenToWallLimit = Boolean(input.allowFrozenToWallLimit);
+      const frozenCapCalls = integer(input.frozenCapCalls ?? 250, 10, 50_000);
+      const missKey = op === 'cache-get' ? `${assertProbePrefix(input.prefix)}wall_miss` : null;
+      const guard = createClockGuard(startedAt, targetMs, {
+        frozenDetectCalls: 50,
+        frozenCapCalls,
+        allowFrozenToWallLimit,
+      });
+      let calls = 0;
+      let stopReason = null;
+      let lastError = null;
+      try {
+        while (calls < maxCalls) {
+          stopReason = guard.shouldStop();
+          if (stopReason) break;
+          if (op === 'cache-get') {
+            if (!sdk.cache) throw new Error('sdk.cache is not available');
+            await sdk.cache.get(missKey);
+          } else {
+            await sdk.db.get('SELECT 1 AS ok');
+          }
+          calls++;
+          guard.tick(1);
+        }
+        if (!stopReason) stopReason = 'max-calls';
+      } catch (error) {
+        stopReason = 'error';
+        lastError = serializeSdkError(error);
+      }
+      return {
+        startedAt,
+        ...guard.state(),
+        kind: 'wall-clock',
+        mode,
+        op,
+        targetMs,
+        maxCalls,
+        calls,
+        stoppedReason: stopReason,
+        ok: lastError === null,
+        error: lastError,
+      };
+    }
+    if (mode === 'fetch-delay') {
+      if (typeof sdk.fetch !== 'function') throw new Error('sdk.fetch is not available');
+      const url = assertHttpsUrl(input.url);
+      let status = null;
+      let resOk = false;
+      let bodyBytes = null;
+      let platformError = null;
+      try {
+        const res = await sdk.fetch(url);
+        status = res.status;
+        resOk = Boolean(res.ok);
+        const text = await res.text();
+        bodyBytes = utf8ByteLength(text);
+      } catch (error) {
+        platformError = serializeSdkError(error);
+      }
+      const endedAt = Date.now();
+      return {
+        startedAt,
+        endedAt,
+        elapsedMs: endedAt - startedAt,
+        clockAdvanced: endedAt > startedAt,
+        kind: 'wall-clock',
+        mode,
+        url,
+        status,
+        resOk,
+        bodyBytes,
+        platformError,
+        ok: platformError === null && resOk,
+        error: platformError,
+      };
+    }
+    throw new Error('Unknown wall-clock mode');
+  }
+
+  if (input.kind === 'sql-accounting') {
+    const budgetMs = integer(input.budgetMs ?? 1_800, 100, 2_200);
+    const frozenCapCalls = integer(input.frozenCapCalls ?? 150, 10, 500);
+    const guard = createClockGuard(startedAt, budgetMs, { frozenDetectCalls: 10, frozenCapCalls });
+    const schemaRows = await sdk.db.all(
+      "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    guard.tick(1);
+    const tables = [];
+    const probeTables = [];
+    let indexCount = 0;
+    let totalRows = 0;
+    let totalApproxDataBytes = 0;
+    let allExact = true;
+    let stopReason = null;
+
+    for (const entry of Array.isArray(schemaRows) ? schemaRows : []) {
+      if (entry?.type === 'index') {
+        indexCount++;
+        continue;
+      }
+      if (entry?.type !== 'table' || typeof entry?.name !== 'string') continue;
+      if (/^__tg_probe_[a-f0-9]{12}$/.test(entry.name)) {
+        probeTables.push(entry.name);
+        continue;
+      }
+      stopReason = guard.shouldStop();
+      if (stopReason) {
+        allExact = false;
+        break;
+      }
+      const quotedTable = `"${entry.name.replace(/"/g, '""')}"`;
+      const tableInfo = {
+        name: entry.name,
+        rows: null,
+        approxDataBytes: null,
+        exact: false,
+        columnSource: null,
+        error: null,
+      };
+      try {
+        const cntRow = await sdk.db.get(`SELECT count(*) AS rows FROM ${quotedTable}`);
+        guard.tick(1);
+        const rows = Number(cntRow?.rows ?? 0);
+        tableInfo.rows = Number.isFinite(rows) ? rows : null;
+        if (Number.isFinite(rows)) totalRows += rows;
+
+        if (rows === 0) {
+          tableInfo.approxDataBytes = 0;
+          tableInfo.exact = true;
+          tableInfo.columnSource = 'empty';
+        } else if (Number.isFinite(rows)) {
+          let cols = [];
+          let sampleErr = null;
+          try {
+            const sample = await sdk.db.get(`SELECT * FROM ${quotedTable} LIMIT 1`);
+            guard.tick(1);
+            if (sample && typeof sample === 'object') {
+              cols = Object.keys(sample);
+              tableInfo.columnSource = 'sample';
+            }
+          } catch (err) {
+            sampleErr = err;
+            cols = parseColumnsFromCreateSql(entry.sql);
+            if (cols.length > 0) tableInfo.columnSource = 'ddl-fallback';
+          }
+
+          if (cols.length === 0) {
+            allExact = false;
+            tableInfo.error = sampleErr
+              ? serializeSdkError(sampleErr)
+              : serializeSdkError(new Error('Could not discover table columns'));
+          } else {
+            const sumTerms = cols.map((col) => {
+              const qCol = `"${col.replace(/"/g, '""')}"`;
+              return `(CASE typeof(${qCol}) WHEN 'blob' THEN length(${qCol}) WHEN 'text' THEN length(cast(${qCol} AS BLOB)) WHEN 'integer' THEN 8 WHEN 'real' THEN 8 ELSE 0 END)`;
+            });
+            const rowExpr = sumTerms.join(' + ');
+            if (rows <= 50_000) {
+              const sumRow = await sdk.db.get(
+                `SELECT coalesce(sum(${rowExpr}), 0) AS dataBytes FROM ${quotedTable}`,
+              );
+              guard.tick(1);
+              const dataBytes = Number(sumRow?.dataBytes ?? 0);
+              tableInfo.approxDataBytes = Number.isFinite(dataBytes) ? dataBytes : null;
+              tableInfo.exact = Number.isFinite(dataBytes);
+              if (Number.isFinite(dataBytes)) totalApproxDataBytes += dataBytes;
+              else allExact = false;
+            } else {
+              const sampleSumRow = await sdk.db.get(
+                `SELECT count(*) AS n, coalesce(sum(rowBytes), 0) AS dataBytes FROM (SELECT (${rowExpr}) AS rowBytes FROM ${quotedTable} LIMIT 1000)`,
+              );
+              guard.tick(1);
+              const sampleN = Number(sampleSumRow?.n ?? 0);
+              const sampleBytes = Number(sampleSumRow?.dataBytes ?? 0);
+              if (sampleN > 0 && Number.isFinite(sampleBytes)) {
+                const est = Math.round((sampleBytes / sampleN) * rows);
+                tableInfo.approxDataBytes = est;
+                totalApproxDataBytes += est;
+              }
+              tableInfo.exact = false;
+              allExact = false;
+            }
+          }
+        }
+      } catch (error) {
+        allExact = false;
+        tableInfo.error = serializeSdkError(error);
+      }
+      tables.push(tableInfo);
+    }
+
+    return {
+      startedAt,
+      ...guard.state(),
+      kind: 'sql-accounting',
+      tableCount: tables.length,
+      indexCount,
+      probeTables,
+      totalRows,
+      totalApproxDataBytes,
+      allExact,
+      stoppedByTimeBudget: stopReason === 'time-budget',
+      stoppedByFrozenClock: stopReason === 'clock-frozen-cap',
+      tables,
+      ok: true,
+    };
+  }
+
+  if (input.kind === 'sql-limits') {
+    const action = input.action;
+    if (action === 'variables') {
+      const count = integer(input.count, 1, 100_000);
+      const placeholders = new Array(count);
+      const params = {};
+      for (let i = 0; i < count; i++) {
+        const key = `:p${i.toString(36)}`;
+        placeholders[i] = key;
+        params[key] = 1;
+      }
+      const query = `SELECT 1 AS ok WHERE 0 IN (${placeholders.join(',')})`;
+      const sqlBytes = utf8ByteLength(query);
+      try {
+        await sdk.db.get(query, params);
+        return { startedAt, kind: 'sql-limits', action, count, sqlBytes, ok: true, error: null };
+      } catch (error) {
+        return { startedAt, kind: 'sql-limits', action, count, sqlBytes, ok: false, error: serializeSdkError(error) };
+      }
+    }
+    if (action === 'all-rows') {
+      const rows = integer(input.rows, 1, 1_000_000);
+      try {
+        const result = await sdk.db.all(
+          'WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < :rows) SELECT n FROM r',
+          { ':rows': rows },
+        );
+        const returned = Array.isArray(result) ? result.length : null;
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          rowsRequested: rows,
+          rowsReturned: returned,
+          ok: returned === rows,
+          error: returned === rows ? null : serializeSdkError(new Error(`Returned ${returned} rows, expected ${rows}`)),
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          rowsRequested: rows,
+          rowsReturned: null,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+    if (action === 'all-bytes') {
+      const rows = integer(input.rows, 1, 4_096);
+      const cellBytes = integer(input.cellBytes, 64, 16 * 1024 * 1024);
+      const mode = input.mode ?? 'blob';
+      if (!['blob', 'text'].includes(mode)) throw new Error('Unknown all-bytes mode');
+      const expr = mode === 'blob'
+        ? 'randomblob(:sz)'
+        : 'hex(randomblob(:sz))';
+      const bindSz = mode === 'blob' ? cellBytes : Math.max(1, Math.floor(cellBytes / 2));
+      try {
+        const result = await sdk.db.all(
+          `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < :rows) SELECT n, ${expr} AS payload FROM r`,
+          { ':rows': rows, ':sz': bindSz },
+        );
+        let totalPayloadBytes = 0;
+        const rowsReturned = Array.isArray(result) ? result.length : 0;
+        for (const row of Array.isArray(result) ? result : []) {
+          const p = row?.payload;
+          if (ArrayBuffer.isView(p) || (p && typeof p === 'object' && Number.isFinite(p.byteLength))) {
+            totalPayloadBytes += p.byteLength;
+          } else if (typeof p === 'string') {
+            totalPayloadBytes += utf8ByteLength(p);
+          }
+        }
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          mode,
+          rowsRequested: rows,
+          rowsReturned,
+          cellBytes: mode === 'blob' ? bindSz : bindSz * 2,
+          totalPayloadBytes,
+          ok: rowsReturned === rows,
+          error: rowsReturned === rows ? null : serializeSdkError(new Error(`Returned ${rowsReturned} rows, expected ${rows}`)),
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          mode,
+          rowsRequested: rows,
+          rowsReturned: 0,
+          cellBytes,
+          totalPayloadBytes: 0,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+    if (action === 'cell-size-expr') {
+      const bytes = integer(input.bytes, 1, 256 * 1024 * 1024);
+      const type = input.type ?? 'blob';
+      if (!['blob', 'text'].includes(type)) throw new Error('Unknown cell-size type');
+      const bindSz = type === 'blob' ? bytes : Math.max(1, Math.floor(bytes / 2));
+      const query = type === 'blob'
+        ? 'SELECT length(randomblob(:sz)) AS len'
+        : 'SELECT length(hex(randomblob(:sz))) AS len';
+      try {
+        const row = await sdk.db.get(query, { ':sz': bindSz });
+        const len = Number(row?.len ?? 0);
+        const expected = type === 'blob' ? bindSz : bindSz * 2;
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          type,
+          requestedBytes: expected,
+          measuredBytes: len,
+          ok: len === expected,
+          error: len === expected ? null : serializeSdkError(new Error(`Measured ${len}, expected ${expected}`)),
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          type,
+          requestedBytes: bytes,
+          measuredBytes: null,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+    if (action === 'cell-size-table') {
+      const table = assertProbeTableName(input.table);
+      const name = `"${table}"`;
+      const bytes = integer(input.bytes, 1, 128 * 1024 * 1024);
+      const type = input.type ?? 'blob';
+      if (!['blob', 'text'].includes(type)) throw new Error('Unknown cell-size type');
+      const bindSz = type === 'blob' ? bytes : Math.max(1, Math.floor(bytes / 2));
+      const expected = type === 'blob' ? bindSz : bindSz * 2;
+      const expr = type === 'blob' ? 'randomblob(:sz)' : 'hex(randomblob(:sz))';
+      try {
+        await sdk.db.run(`DELETE FROM ${name}`);
+        await sdk.db.run(`INSERT INTO ${name}(payload) VALUES(${expr})`, { ':sz': bindSz });
+        const row = await sdk.db.get(`SELECT length(payload) AS len, typeof(payload) AS colType FROM ${name}`);
+        const len = Number(row?.len ?? 0);
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          type,
+          requestedBytes: expected,
+          measuredBytes: len,
+          colType: row?.colType ?? null,
+          ok: len === expected,
+          error: len === expected ? null : serializeSdkError(new Error(`Measured ${len}, expected ${expected}`)),
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'sql-limits',
+          action,
+          type,
+          requestedBytes: expected,
+          measuredBytes: null,
+          colType: null,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      } finally {
+        try { await sdk.db.run(`DELETE FROM ${name}`); } catch {}
+      }
+    }
+    throw new Error('Unknown sql-limits action');
+  }
+
+  if (input.kind === 'fetch-probe') {
+    if (typeof sdk.fetch !== 'function') throw new Error('sdk.fetch is not available');
+    const action = input.action;
+    if (action === 'single') {
+      const url = assertHttpsUrl(input.url);
+      const method = input.method ?? 'GET';
+      if (!['GET', 'POST', 'HEAD'].includes(method)) throw new Error('Unsupported fetch-probe method');
+      const bodyBytes = input.bodyBytes === undefined ? 0 : integer(input.bodyBytes, 0, 16 * 1024 * 1024);
+      const readBody = input.readBody !== false;
+      const opts = { method };
+      if (method === 'POST' && bodyBytes > 0) {
+        opts.body = new Uint8Array(bodyBytes).fill(0x61);
+      }
+      try {
+        const res = await sdk.fetch(url, opts);
+        let responseBytes = null;
+        if (readBody && method !== 'HEAD') {
+          const text = await res.text();
+          responseBytes = utf8ByteLength(text);
+        }
+        const endedAt = Date.now();
+        return {
+          startedAt,
+          endedAt,
+          elapsedMs: endedAt - startedAt,
+          clockAdvanced: endedAt > startedAt,
+          kind: 'fetch-probe',
+          action,
+          url,
+          finalUrl: typeof res.url === 'string' ? res.url : null,
+          method,
+          bodyBytes,
+          httpStatus: res.status,
+          resOk: Boolean(res.ok),
+          responseBytes,
+          platformRejection: false,
+          ok: Boolean(res.ok),
+          error: null,
+        };
+      } catch (error) {
+        const endedAt = Date.now();
+        return {
+          startedAt,
+          endedAt,
+          elapsedMs: endedAt - startedAt,
+          clockAdvanced: endedAt > startedAt,
+          kind: 'fetch-probe',
+          action,
+          url,
+          finalUrl: null,
+          method,
+          bodyBytes,
+          httpStatus: null,
+          resOk: false,
+          responseBytes: null,
+          platformRejection: true,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+    if (action === 'ssrf-check') {
+      const targets = ['http://127.0.0.1/', 'http://169.254.169.254/'];
+      const results = [];
+      for (const url of targets) {
+        try {
+          const res = await sdk.fetch(url);
+          results.push({ url, blocked: false, httpStatus: res.status, error: null });
+        } catch (error) {
+          results.push({ url, blocked: true, httpStatus: null, error: serializeSdkError(error) });
+        }
+      }
+      return { startedAt, kind: 'fetch-probe', action, results, ok: true };
+    }
+    if (action === 'burst') {
+      const url = assertHttpsUrl(input.url);
+      const count = integer(input.count ?? 20, 1, 200);
+      const concurrency = integer(input.concurrency ?? 10, 1, 100);
+      const budgetMs = integer(input.budgetMs ?? 1_800, 100, 2_200);
+      const frozenCapCalls = integer(input.frozenCapCalls ?? 50, 5, 200);
+      const guard = createClockGuard(startedAt, budgetMs, { frozenDetectCalls: 10, frozenCapCalls });
+      let attempted = 0;
+      let succeeded = 0;
+      let platformErrorCount = 0;
+      let firstPlatformError = null;
+      const httpStatusCounts = {};
+      let stopReason = null;
+
+      while (attempted < count) {
+        stopReason = guard.shouldStop();
+        if (stopReason) break;
+        const batchSize = Math.min(concurrency, count - attempted);
+        const settled = await Promise.allSettled(
+          Array.from({ length: batchSize }, async () => {
+            const res = await sdk.fetch(url);
+            try { await res.text(); } catch {}
+            return res.status;
+          }),
+        );
+        attempted += batchSize;
+        guard.tick(batchSize);
+        let sawPlatformError = false;
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') {
+            const st = String(outcome.value);
+            httpStatusCounts[st] = (httpStatusCounts[st] ?? 0) + 1;
+            if (outcome.value >= 200 && outcome.value < 300) succeeded++;
+          } else {
+            platformErrorCount++;
+            sawPlatformError = true;
+            if (!firstPlatformError) firstPlatformError = serializeSdkError(outcome.reason);
+          }
+        }
+        if (sawPlatformError) break;
+      }
+
+      return {
+        startedAt,
+        ...guard.state(),
+        kind: 'fetch-probe',
+        action,
+        url,
+        count,
+        concurrency,
+        budgetMs,
+        attempted,
+        succeeded,
+        httpStatusCounts,
+        platformErrorCount,
+        firstPlatformError,
+        stoppedByTimeBudget: stopReason === 'time-budget',
+        stoppedByFrozenClock: stopReason === 'clock-frozen-cap',
+        ok: platformErrorCount === 0,
+        error: firstPlatformError,
+      };
+    }
+    throw new Error('Unknown fetch-probe action');
   }
 
   throw new Error('Unknown probe kind');
