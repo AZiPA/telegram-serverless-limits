@@ -17,12 +17,16 @@ on:
           - parallel
           - buffers
           - storage
+          - cache
+          - kv
+          - tasks
           - cleanup
 
 jobs:
   benchmark:
     name: Run Benchmark Probes
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
       TGCLOUD_BETA: ${{ vars.TGCLOUD_BETA || secrets.TGCLOUD_BETA || '0' }}
@@ -80,17 +84,51 @@ jobs:
         if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'storage'
         run: npm run probe -- storage
 
+      - name: Conditionally run Volatile Cache (sdk/cache) probe
+        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'cache'
+        run: npm run probe -- cache
+
+      - name: Conditionally run Persistent KV (sdk/kv) probe
+        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'kv'
+        run: npm run probe -- kv
+
+      - name: Conditionally run Background Tasks (tasks/) probe
+        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'tasks'
+        run: npm run probe -- tasks
+
       - name: Conditionally run Manual Cleanup
         if: github.event.inputs.phase == 'cleanup'
         run: npm run probe -- cleanup
 
-      - name: Ensure Storage Cleanup Post-Step
+      - name: Ensure SQLite Storage Cleanup Post-Step
         if: always()
         run: |
           if [ -f reports/storage-state.json ]; then
-            echo "Cleaning up storage test probe tables..."
-            npm run probe -- cleanup || true
+            NEEDS_CLEANUP=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; try { const s = JSON.parse(readFileSync('reports/storage-state.json', 'utf8')); console.log(s?.cleaned === true ? 'no' : 'yes'); } catch (e) { console.log(e?.code === 'ENOENT' ? 'no' : 'yes'); }")
+            if [ "$NEEDS_CLEANUP" != "no" ]; then
+              echo "Cleaning up unfinished SQLite storage probe table..."
+              npm run probe -- storage-cleanup
+            else
+              echo "SQLite storage probe already confirmed cleaned."
+            fi
           fi
+
+      - name: Ensure KV Storage Cleanup Post-Step
+        if: always()
+        run: |
+          if [ -f reports/kv-state.json ]; then
+            NEEDS_CLEANUP=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; try { const s = JSON.parse(readFileSync('reports/kv-state.json', 'utf8')); console.log(s?.cleaned === true ? 'no' : 'yes'); } catch (e) { console.log(e?.code === 'ENOENT' ? 'no' : 'yes'); }")
+            if [ "$NEEDS_CLEANUP" != "no" ]; then
+              echo "Cleaning up unfinished KV probe keys..."
+              npm run probe -- kv-cleanup
+            else
+              echo "KV storage probe already confirmed cleaned."
+            fi
+          fi
+
+      - name: Synthesize Markdown Summary to Step Summary
+        if: always()
+        run: node experiments/synthesize-report.mjs
 
       - name: Upload Generated Reports Artifacts
         if: always()
@@ -99,7 +137,3 @@ jobs:
           name: benchmark-reports
           path: reports/
           if-no-files-found: warn
-
-      - name: Synthesize Markdown Summary to Step Summary
-        if: always()
-        run: node experiments/synthesize-report.mjs
