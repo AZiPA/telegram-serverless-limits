@@ -1,8 +1,8 @@
 # Telegram Serverless Limits
 
-How much memory, CPU time and SQLite storage does **Telegram Serverless** give a bot? This project measures those limits, tests concurrent calls, and includes JavaScript probes you can run yourself.
+How much memory, CPU time, SQLite storage, KV/cache capacity, and background task headroom does **Telegram Serverless** give a bot? This project measures those limits, tests concurrent calls, and includes reproducible JavaScript probes you can run yourself.
 
-Tested on **October 9, 2026**, during early access, using `@tgcloud/cli` 0.2.0. These are observations from one bot, not official Telegram quotas. See the [official Serverless documentation](https://core.telegram.org/bots/serverless) for the platform API.
+Project tooling and probes target `@tgcloud/cli` **0.3.0** (including `cache`, `kv`, and `tasks` probes). The baseline table below reflects the archived **October 9, 2026** early-access snapshot; these are observations from one bot, not official Telegram quotas. See the [official Serverless documentation](https://core.telegram.org/bots/serverless) for the platform API.
 
 ## Measured limits
 
@@ -35,10 +35,19 @@ Get the CLI token from the [BotFather Mini App](https://t.me/BotFather?startapp)
 
 Run `login` directly in an interactive terminal. Wrappers such as `rtk proxy` hide the TTY and cause the “requires an interactive terminal” error.
 
-`diagnose` runs on Telegram, allocates 4 MiB, and attempts read-only SQLite metadata queries. Unavailable values remain `null`. It does not deploy modules or change webhooks. **Do not use `tgcloud push` from this folder on an existing bot:** it can delete cloud modules absent locally.
+`diagnose` runs on Telegram, allocates 4 MiB, attempts read-only SQLite metadata queries, and performs read-only availability checks for the v0.3.0 `cache`, `kv`, and `tasks` SDK services. Unavailable values remain `null`. It does not deploy modules, write keys, enqueue tasks, or change webhooks. **Do not use `tgcloud push` from this folder on an existing bot:** it can delete cloud modules absent locally.
 
 ## Run the larger probes
 
-Follow the [reproduction instructions](reports/capacity.md#reproduce) or [buffer commands](reports/buffer-limit.md#reproduce). Use a disposable test bot: the storage probe fills the SQLite quota.
+Follow the [reproduction instructions](reports/capacity.md#reproduce) or [buffer commands](reports/buffer-limit.md#reproduce), or run the v0.3.0 feature probes directly:
+
+```bash
+npm run probe -- cache       # sdk/cache key/value (UTF-8 vs UTF-16), TTL, getMany payload, canary & bounded eviction
+npm run probe -- kv          # sdk/kv boundaries, entries page cap, storage quota & post-cleanup rate limits
+npm run probe -- tasks       # GET /manage/tasks, deploy-free tasks.enqueue validation & tasks/capacityProbe CPU/heap
+npm run probe -- kv-cleanup  # recover and clean an interrupted KV probe recorded in reports/kv-state.json
+```
+
+Use a disposable test bot for `storage` and `kv`: both fill their respective quotas before cleaning up. Optional safety ceilings for `cache` and `kv` can be tuned via `TGCLOUD_CACHE_MAX_MIB` (default `16`), `TGCLOUD_CACHE_MAX_SECONDS` (default `120`), `TGCLOUD_KV_MAX_MIB` (default `128`), and `TGCLOUD_KV_MAX_SECONDS` (default `600`).
 
 New results stay in ignored `reports/*.json` and `reports/*.jsonl` files. The published [October 9 snapshot](reports/2026-10-09/) stays unchanged. Run local checks with `npm test`.

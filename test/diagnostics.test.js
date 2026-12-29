@@ -118,3 +118,62 @@ test('a catchable allocation failure still returns CPU and database information'
     globalThis.Uint8Array = OriginalUint8Array;
   }
 });
+
+test('omitting sdk reports v0.3.0 services as unavailable without failing', async () => {
+  const report = await collectDiagnostics(database());
+  assert.equal(report.services.sdkExports, null);
+  assert.deepEqual(report.services.cache, { available: false, status: 'unavailable' });
+  assert.deepEqual(report.services.kv, { available: false, status: 'unavailable' });
+  assert.deepEqual(report.services.tasks, { available: false, enqueueAvailable: false });
+});
+
+test('probes v0.3.0 cache, kv, and tasks read-only when sdk is provided', async () => {
+  const calls = [];
+  let enqueued = 0;
+  const mockSdk = {
+    db: database(),
+    cache: {
+      async get(key) { calls.push(['cache.get', key]); return null; },
+      async set() { throw new Error('must not write'); },
+    },
+    kv: {
+      async get(key) { calls.push(['kv.get', key]); return null; },
+      async set() { throw new Error('must not write'); },
+    },
+    tasks: {
+      async enqueue() { enqueued++; },
+    },
+  };
+  const report = await collectDiagnostics(mockSdk.db, mockSdk);
+  assert.deepEqual(report.services.sdkExports, ['cache', 'db', 'kv', 'tasks']);
+  assert.deepEqual(report.services.cache, { available: true, status: 'ok' });
+  assert.deepEqual(report.services.kv, { available: true, status: 'ok' });
+  assert.deepEqual(report.services.tasks, { available: true, enqueueAvailable: true });
+  assert.deepEqual(calls, [
+    ['cache.get', '__tg_diag_probe__'],
+    ['kv.get', '__tg_diag_probe__'],
+  ]);
+  assert.equal(enqueued, 0);
+});
+
+test('failing cache or kv read-only probe is reported without hiding other diagnostics', async () => {
+  const err = new Error('Store offline');
+  err.type = 'UNAVAILABLE';
+  const mockSdk = {
+    db: database(),
+    cache: { async get() { throw err; } },
+    kv: { async get() { return null; } },
+    tasks: {},
+  };
+  const report = await collectDiagnostics(mockSdk.db, mockSdk);
+  assert.equal(report.memory.probe.status, 'ok');
+  assert.equal(report.disk.database.allocatedBytes, 81920);
+  assert.deepEqual(report.services.cache, {
+    available: true,
+    status: 'error',
+    error: 'Store offline',
+    errorType: 'UNAVAILABLE',
+  });
+  assert.deepEqual(report.services.kv, { available: true, status: 'ok' });
+  assert.deepEqual(report.services.tasks, { available: true, enqueueAvailable: false });
+});

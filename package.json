@@ -13,11 +13,12 @@
   },
   "scripts": {
     "diagnose": "tgcloud run endpoints/diagnostics",
+    "tasks": "tgcloud tasks",
     "probe": "node experiments/run.mjs",
     "report": "node experiments/synthesize-report.mjs",
     "test": "node --experimental-vm-modules --test"
   },
   "devDependencies": {
-    "@tgcloud/cli": "0.3.0"
+    "@tgcloud/cli": "^0.3.0"
   }
 }

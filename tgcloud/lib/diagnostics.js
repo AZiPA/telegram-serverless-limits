@@ -1,7 +1,25 @@
 const CPU_ITERATIONS = 1_000_000;
 const MEMORY_BYTES = 4 * 1024 * 1024;
+const READONLY_PROBE_KEY = '__tg_diag_probe__';
 
-export async function collectDiagnostics(db) {
+async function probeStoreService(store) {
+  if (typeof store?.get !== 'function') {
+    return { available: false, status: 'unavailable' };
+  }
+  try {
+    await store.get(READONLY_PROBE_KEY);
+    return { available: true, status: 'ok' };
+  } catch (error) {
+    return {
+      available: true,
+      status: 'error',
+      error: String(error?.message ?? error),
+      ...(error?.type ? { errorType: error.type } : {}),
+    };
+  }
+}
+
+export async function collectDiagnostics(db, sdk = null) {
   const hasPerformanceClock = typeof globalThis.performance?.now === 'function';
   const now = hasPerformanceClock ? () => performance.now() : () => Date.now();
 
@@ -67,6 +85,17 @@ export async function collectDiagnostics(db) {
     }
   }
 
+  const services = {
+    sdkExports: sdk && typeof sdk === 'object' ? Object.keys(sdk).sort() : null,
+    cache: await probeStoreService(sdk?.cache),
+    kv: await probeStoreService(sdk?.kv),
+    tasks: {
+      available: Boolean(sdk?.tasks),
+      enqueueAvailable: typeof sdk?.tasks?.enqueue === 'function',
+    },
+    note: 'Read-only SDK surface check for v0.3.0 services (cache, kv, tasks). Does not write keys or enqueue tasks.',
+  };
+
   return {
     measuredAt: new Date().toISOString(),
     cpu: {
@@ -96,5 +125,6 @@ export async function collectDiagnostics(db) {
       note: 'The runtime has no filesystem access. Persistent data is available through SQLite; disk capacity and free space are not exposed.',
       database,
     },
+    services,
   };
 }

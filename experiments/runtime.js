@@ -7,7 +7,747 @@ function integer(value, minimum, maximum) {
   return value;
 }
 
-export default async function (input) {
+function assertProbePrefix(prefix) {
+  if (typeof prefix !== 'string' || !/^__tg_probe_[a-f0-9]{12}:$/.test(prefix)) {
+    throw new Error('Invalid probe key prefix');
+  }
+  return prefix;
+}
+
+function assertFakeTaskName(name) {
+  if (typeof name !== 'string' || !/^__tg_probe_nonexistent_[a-f0-9]{12}$/.test(name)) {
+    throw new Error('Invalid probe task name');
+  }
+  return name;
+}
+
+function utf8ByteLength(str) {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function buildJsonString(targetSize, encoding = 'ascii') {
+  const contentUnits = targetSize - 2;
+  if (encoding === 'ascii') return 'a'.repeat(contentUnits);
+  if (encoding === 'utf8') {
+    const euros = Math.floor(contentUnits / 3);
+    const pad = contentUnits - euros * 3;
+    return '\u20AC'.repeat(euros) + 'a'.repeat(pad);
+  }
+  if (encoding === 'utf16') {
+    return '\u20AC'.repeat(contentUnits);
+  }
+  throw new Error('Unknown value encoding');
+}
+
+function toJsonSafe(value, seen = new WeakSet(), depth = 0) {
+  if (value === null) return null;
+  const type = typeof value;
+  if (type === 'boolean' || type === 'string') return value;
+  if (type === 'number') return Number.isFinite(value) ? value : null;
+  if (type === 'bigint') return value.toString();
+  if (type === 'undefined' || type === 'function' || type === 'symbol') return undefined;
+  if (depth > 20) return '[MaxDepth]';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => {
+        const safe = toJsonSafe(item, seen, depth + 1);
+        return safe === undefined ? null : safe;
+      });
+    }
+    if (value instanceof Error) {
+      const errObj = {
+        name: typeof value.name === 'string' ? value.name : 'Error',
+        message: String(value.message ?? value),
+      };
+      for (const key of Object.keys(value)) {
+        if (key === 'name' || key === 'message') continue;
+        try {
+          const safe = toJsonSafe(value[key], seen, depth + 1);
+          if (safe !== undefined) errObj[key] = safe;
+        } catch {
+          errObj[key] = '[Unreadable]';
+        }
+      }
+      return errObj;
+    }
+    const out = {};
+    for (const key of Object.keys(value)) {
+      try {
+        const safe = toJsonSafe(value[key], seen, depth + 1);
+        if (safe !== undefined) out[key] = safe;
+      } catch {
+        out[key] = '[Unreadable]';
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function jsonByteLength(value) {
+  if (typeof value === 'bigint') return utf8ByteLength(value.toString());
+  const safe = toJsonSafe(value);
+  const serialized = JSON.stringify(safe === undefined ? null : safe);
+  return utf8ByteLength(serialized ?? 'null');
+}
+
+function serializeSdkError(error) {
+  if (!error) return null;
+  const serialized = {
+    name: typeof error?.name === 'string' ? error.name : 'Error',
+    message: String(error?.message ?? error),
+    type: error?.type != null ? (toJsonSafe(error.type) ?? null) : null,
+    description: error?.description != null ? (toJsonSafe(error.description) ?? null) : null,
+    parameters: error?.parameters !== undefined ? (toJsonSafe(error.parameters) ?? null) : null,
+  };
+  if (error?.code !== undefined) {
+    const safeCode = toJsonSafe(error.code);
+    if (safeCode !== undefined) serialized.code = safeCode;
+  }
+  if (typeof error === 'object') {
+    const raw = {};
+    for (const key of Object.keys(error)) {
+      if (['name', 'message', 'type', 'description', 'parameters', 'code'].includes(key)) continue;
+      try {
+        const safe = toJsonSafe(error[key]);
+        if (safe !== undefined) raw[key] = safe;
+      } catch {
+        raw[key] = '[Unreadable]';
+      }
+    }
+    if (Object.keys(raw).length > 0) serialized.raw = raw;
+  }
+  return serialized;
+}
+
+async function runStoreProbe(store, kind, input, startedAt) {
+  if (!store) throw new Error(`sdk.${kind} is not available in this runtime`);
+  const prefix = assertProbePrefix(input.prefix);
+
+  if (input.action === 'key-size') {
+    const length = integer(input.length, prefix.length, 1024);
+    const key = prefix + 'k'.repeat(length - prefix.length);
+    let written = false;
+    try {
+      await store.set(key, 1, { ttl: 60 });
+      written = true;
+      return { startedAt, kind, action: 'key-size', length, ok: true, error: null };
+    } catch (error) {
+      return { startedAt, kind, action: 'key-size', length, ok: false, error: serializeSdkError(error) };
+    } finally {
+      if (written) {
+        try { await store.delete(key); } catch {}
+      }
+    }
+  }
+
+  if (input.action === 'value-size') {
+    const encoding = input.encoding ?? 'ascii';
+    const jsonBytes = integer(input.jsonBytes, 2, 262_144);
+    const value = buildJsonString(jsonBytes, encoding);
+    const jsonText = JSON.stringify(value);
+    const utf16JsonLength = jsonText.length;
+    const utf8JsonBytes = utf8ByteLength(jsonText);
+    const key = `${prefix}vsize`;
+    let written = false;
+    try {
+      await store.set(key, value, { ttl: 60 });
+      written = true;
+      const got = await store.get(key);
+      const verified = got === value;
+      return {
+        startedAt,
+        kind,
+        action: 'value-size',
+        jsonBytes,
+        encoding,
+        utf16JsonLength,
+        utf8JsonBytes,
+        ok: verified,
+        verified,
+        error: verified ? null : serializeSdkError(new Error('Read-back value mismatch')),
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'value-size',
+        jsonBytes,
+        encoding,
+        utf16JsonLength,
+        utf8JsonBytes,
+        ok: false,
+        verified: false,
+        error: serializeSdkError(error),
+      };
+    } finally {
+      if (written) {
+        try { await store.delete(key); } catch {}
+      }
+    }
+  }
+
+  if (input.action === 'ttl') {
+    const ttl = integer(input.ttl, 0, 10_000_000);
+    const key = `${prefix}ttl`;
+    let written = false;
+    try {
+      await store.set(key, 1, { ttl });
+      written = true;
+      return { startedAt, kind, action: 'ttl', ttl, ok: true, error: null };
+    } catch (error) {
+      return { startedAt, kind, action: 'ttl', ttl, ok: false, error: serializeSdkError(error) };
+    } finally {
+      if (written) {
+        try { await store.delete(key); } catch {}
+      }
+    }
+  }
+
+  if (input.action === 'get-many') {
+    const count = integer(input.count, 1, 500);
+    const keys = Array.from({ length: count }, (_, i) => `${prefix}gm_${i}`);
+    try {
+      const values = await store.getMany(keys);
+      return {
+        startedAt,
+        kind,
+        action: 'get-many',
+        count,
+        returned: Array.isArray(values) ? values.length : null,
+        ok: Array.isArray(values) && values.length === count,
+        error: null,
+      };
+    } catch (error) {
+      return { startedAt, kind, action: 'get-many', count, returned: null, ok: false, error: serializeSdkError(error) };
+    }
+  }
+
+  if (input.action === 'ops') {
+    const kVal = `${prefix}op_v`;
+    const kAdd = `${prefix}op_a`;
+    const kCnt = `${prefix}op_c`;
+    const kBig = `${prefix}op_b`;
+    const kMiss = `${prefix}op_missing`;
+    const results = {};
+    try {
+      await store.set(kVal, { hello: 'world', n: 42 }, { ttl: 60 });
+      const readVal = await store.get(kVal);
+      results.setGet = readVal?.hello === 'world' && readVal?.n === 42;
+
+      results.addExisting = (await store.add(kVal, 1, { ttl: 60 })) === false;
+      results.addNew = (await store.add(kAdd, 'added', { ttl: 60 })) === true;
+      results.replaceExisting = (await store.replace(kAdd, 'replaced', { ttl: 60 })) === true;
+      results.replaceMissing = (await store.replace(kMiss, 'nope', { ttl: 60 })) === false;
+
+      const c1 = await store.incr(kCnt, 1, { ttl: 60 });
+      const c2 = await store.incr(kCnt, 5);
+      const cMiss = await store.incr(kMiss, 1, { create: false });
+      const d1 = await store.decr(kCnt, 1);
+      const dMiss = await store.decr(kMiss, 1);
+      results.counters = c1 === 1 && c2 === 6 && cMiss === null && d1 === 5 && dMiss === null;
+
+      const casFail = await store.compareAndSwap(kAdd, 'wrong', 'next', { ttl: 60 });
+      const casOk = await store.compareAndSwap(kAdd, 'replaced', 'swapped', { ttl: 60 });
+      results.compareAndSwap = casFail?.ok === false && casFail?.value === 'replaced' && casOk?.ok === true;
+
+      const bigVal = 10n ** 18n;
+      await store.set(kBig, bigVal, { ttl: 60 });
+      const gotBig = await store.get(kBig, { bigint: true });
+      results.bigInt = gotBig === bigVal;
+
+      if (kind === 'kv') {
+        const consistent = await store.get(kVal, { consistent: true });
+        results.consistentGet = consistent?.hello === 'world' && consistent?.n === 42;
+        const listed = await store.list({ prefix, limit: 100 });
+        results.listFound = Array.isArray(listed?.keys) && listed.keys.includes(kVal);
+        const entries = await store.entries({ prefix, limit: 100 });
+        results.entriesFound = Array.isArray(entries?.entries) && entries.entries.some(([k]) => k === kVal);
+      }
+
+      const del1 = await store.delete(kVal);
+      const del2 = await store.delete(kVal);
+      results.delete = del1 === true && del2 === false;
+
+      const allPassed = Object.values(results).every(Boolean);
+      return { startedAt, kind, action: 'ops', ok: allPassed, results, error: null };
+    } catch (error) {
+      return { startedAt, kind, action: 'ops', ok: false, results, error: serializeSdkError(error) };
+    } finally {
+      for (const k of [kVal, kAdd, kCnt, kBig]) {
+        try { await store.delete(k); } catch {}
+      }
+    }
+  }
+
+  if (input.action === 'fill') {
+    const startIndex = integer(input.startIndex, 0, 1_000_000);
+    const count = integer(input.count, 1, 32);
+    const jsonBytes = integer(input.jsonBytes, 16, 65_536);
+    const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
+    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
+    const opts = ttl === undefined ? undefined : { ttl };
+    const value = buildJsonString(jsonBytes, 'ascii');
+    let written = 0;
+    let keyBytesWritten = 0;
+    let valueJsonBytesWritten = 0;
+    let error = null;
+    let storageFull = false;
+    for (let i = 0; i < count; i++) {
+      const key = `${prefix}${keyPrefix}${startIndex + i}`;
+      try {
+        if (opts) await store.set(key, value, opts);
+        else await store.set(key, value);
+        written++;
+        keyBytesWritten += utf8ByteLength(key);
+        valueJsonBytesWritten += jsonBytes;
+      } catch (err) {
+        error = serializeSdkError(err);
+        storageFull = kind === 'kv' && err?.type === 'LIMIT_EXCEEDED' && (
+          err?.parameters?.limit === 'kv_storage' ||
+          /kv_storage/i.test(String(err?.description ?? err?.message ?? ''))
+        );
+        break;
+      }
+    }
+    return {
+      startedAt,
+      kind,
+      action: 'fill',
+      startIndex,
+      count,
+      keyPrefix,
+      jsonBytes,
+      written,
+      keyBytesWritten,
+      valueJsonBytesWritten,
+      storageFull,
+      ok: error === null,
+      error,
+    };
+  }
+
+  if (input.action === 'get-many-payload') {
+    const startIndex = integer(input.startIndex ?? 0, 0, 1_000_000);
+    const count = integer(input.count, 1, 100);
+    const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
+    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    const keys = Array.from({ length: count }, (_, i) => `${prefix}${keyPrefix}${startIndex + i}`);
+    try {
+      const values = await store.getMany(keys);
+      if (!Array.isArray(values)) {
+        throw new Error('getMany did not return an array');
+      }
+      let hits = 0;
+      let totalValueJsonBytes = 0;
+      let totalKeyBytes = 0;
+      for (let i = 0; i < keys.length; i++) {
+        if (values[i] !== null && values[i] !== undefined) {
+          hits++;
+          totalKeyBytes += utf8ByteLength(keys[i]);
+          totalValueJsonBytes += jsonByteLength(values[i]);
+        }
+      }
+      return {
+        startedAt,
+        kind,
+        action: 'get-many-payload',
+        requestedKeys: count,
+        hits,
+        totalKeyBytes,
+        totalValueJsonBytes,
+        totalCombinedBytes: totalKeyBytes + totalValueJsonBytes,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'get-many-payload',
+        requestedKeys: count,
+        hits: 0,
+        totalKeyBytes: 0,
+        totalValueJsonBytes: 0,
+        totalCombinedBytes: 0,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.action === 'delete-range' || (kind === 'cache' && input.action === 'cleanup')) {
+    const startIndex = integer(input.startIndex ?? 0, 0, 1_000_000);
+    const count = integer(input.count ?? 0, 0, 100);
+    const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
+    if (!['b_', 's_', 'r_'].includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
+    const extraSuffixes = input.extraSuffixes ?? [];
+    if (!Array.isArray(extraSuffixes) || extraSuffixes.length > 10) {
+      throw new Error('extraSuffixes must be an array of at most 10 strings');
+    }
+    const keys = [];
+    for (let i = 0; i < count; i++) keys.push(`${prefix}${keyPrefix}${startIndex + i}`);
+    for (const suffix of extraSuffixes) {
+      if (typeof suffix !== 'string' || !/^[A-Za-z0-9_.-]{1,32}$/.test(suffix)) {
+        throw new Error('Invalid extra key suffix');
+      }
+      keys.push(`${prefix}${suffix}`);
+    }
+    let deleted = 0;
+    for (const key of keys) {
+      if (await store.delete(key)) deleted++;
+    }
+    return { startedAt, kind, action: input.action, attempted: keys.length, deleted, ok: true };
+  }
+
+  if (kind === 'cache') {
+    if (input.action === 'canary-write') {
+      const ttl = integer(input.ttl ?? 300, 30, 3600);
+      const nonce = String(input.nonce ?? 'canary');
+      await store.set(`${prefix}canary`, { nonce }, { ttl });
+      return { startedAt, kind, action: 'canary-write', nonce, ttl, ok: true };
+    }
+    if (input.action === 'canary-read') {
+      const nonce = String(input.nonce ?? 'canary');
+      const val = await store.get(`${prefix}canary`);
+      return {
+        startedAt,
+        kind,
+        action: 'canary-read',
+        hit: val !== null,
+        matches: val?.nonce === nonce,
+        ok: true,
+      };
+    }
+    if (input.action === 'canary-delete') {
+      const deleted = Boolean(await store.delete(`${prefix}canary`));
+      return { startedAt, kind, action: 'canary-delete', deleted, ok: true };
+    }
+    if (input.action === 'probe-eviction') {
+      if (!Array.isArray(input.indices) || input.indices.length === 0 || input.indices.length > 100) {
+        throw new Error('indices must be an array of 1 to 100 integers');
+      }
+      const indices = input.indices.map(idx => integer(idx, 0, 1_000_000));
+      const keys = indices.map(idx => `${prefix}b_${idx}`);
+      const values = await store.getMany(keys);
+      let present = 0;
+      let evicted = 0;
+      let firstEvictedIndex = null;
+      for (let i = 0; i < indices.length; i++) {
+        if (values[i] !== null && values[i] !== undefined) {
+          present++;
+        } else {
+          evicted++;
+          if (firstEvictedIndex === null) firstEvictedIndex = indices[i];
+        }
+      }
+      return { startedAt, kind, action: 'probe-eviction', checked: indices.length, present, evicted, firstEvictedIndex, ok: true };
+    }
+    throw new Error('Unknown cache action');
+  }
+
+  // KV-only actions
+  if (input.action === 'list-limit') {
+    const limit = integer(input.limit, 1, 2000);
+    try {
+      const res = await store.list({ prefix, limit });
+      const keys = Array.isArray(res?.keys) ? res.keys : [];
+      return {
+        startedAt,
+        kind,
+        action: 'list-limit',
+        limit,
+        count: keys.length,
+        hasCursor: res?.cursor != null,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return { startedAt, kind, action: 'list-limit', limit, count: null, hasCursor: null, ok: false, error: serializeSdkError(error) };
+    }
+  }
+
+  if (input.action === 'entries-limit') {
+    const limit = integer(input.limit, 1, 500);
+    try {
+      const res = await store.entries({ prefix, limit });
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      return {
+        startedAt,
+        kind,
+        action: 'entries-limit',
+        limit,
+        count: entries.length,
+        hasCursor: res?.cursor != null,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return { startedAt, kind, action: 'entries-limit', limit, count: null, hasCursor: null, ok: false, error: serializeSdkError(error) };
+    }
+  }
+
+  if (input.action === 'sentinel-write') {
+    const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
+    const opts = ttl === undefined ? undefined : { ttl };
+    const key = `${prefix}s_small`;
+    const value = buildJsonString(16, 'ascii');
+    try {
+      if (opts) await store.set(key, value, opts);
+      else await store.set(key, value);
+      return {
+        startedAt,
+        kind,
+        action: 'sentinel-write',
+        key,
+        keyBytes: utf8ByteLength(key),
+        valueJsonBytes: 16,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return { startedAt, kind, action: 'sentinel-write', key, keyBytes: 0, valueJsonBytes: 0, ok: false, error: serializeSdkError(error) };
+    }
+  }
+
+  if (input.action === 'entries-page-probe') {
+    const limit = integer(input.limit ?? 100, 1, 100);
+    try {
+      const res = await store.entries({ prefix, limit });
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      let returnedKeyBytes = 0;
+      let returnedValueJsonBytes = 0;
+      for (const [k, v] of entries) {
+        returnedKeyBytes += utf8ByteLength(String(k));
+        returnedValueJsonBytes += jsonByteLength(v);
+      }
+      return {
+        startedAt,
+        kind,
+        action: 'entries-page-probe',
+        requestedLimit: limit,
+        returnedEntries: entries.length,
+        returnedKeyBytes,
+        returnedValueJsonBytes,
+        returnedTotalBytes: returnedKeyBytes + returnedValueJsonBytes,
+        hasCursor: res?.cursor != null,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'entries-page-probe',
+        requestedLimit: limit,
+        returnedEntries: 0,
+        returnedKeyBytes: 0,
+        returnedValueJsonBytes: 0,
+        returnedTotalBytes: 0,
+        hasCursor: null,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.action === 'overwrite-full') {
+    const valueBytes = integer(input.valueBytes, 32, 65_536);
+    const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
+    const opts = ttl === undefined ? undefined : { ttl };
+    const largeVal = buildJsonString(valueBytes, 'ascii');
+    const smallVal = buildJsonString(16, 'ascii');
+    const attempt = async (key, val) => {
+      try {
+        if (opts) await store.set(key, val, opts);
+        else await store.set(key, val);
+        return { ok: true, error: null };
+      } catch (error) {
+        return { ok: false, error: serializeSdkError(error) };
+      }
+    };
+    // Strict order: same-size, then larger-size (before freeing space), then smaller-size.
+    const sameSize = await attempt(`${prefix}s_0`, largeVal);
+    const largerSize = await attempt(`${prefix}s_small`, largeVal);
+    const smallerSize = await attempt(`${prefix}s_0`, smallVal);
+    return { startedAt, kind, action: 'overwrite-full', valueBytes, sameSize, largerSize, smallerSize, ok: true };
+  }
+
+  if (input.action === 'cleanup-prefix') {
+    const limit = integer(input.limit ?? 100, 1, 1000);
+    let found = 0;
+    let deleted = 0;
+    try {
+      const res = await store.list({ prefix, limit });
+      const keys = Array.isArray(res?.keys) ? res.keys : [];
+      found = keys.length;
+      for (const key of keys) {
+        if (!key.startsWith(prefix)) throw new Error('Refused to delete key outside probe prefix');
+        if (await store.delete(key)) deleted++;
+      }
+      return {
+        startedAt,
+        kind,
+        action: 'cleanup-prefix',
+        found,
+        deleted,
+        cursor: res?.cursor ?? null,
+        rateLimited: false,
+        retryAfter: null,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'cleanup-prefix',
+        found,
+        deleted,
+        cursor: null,
+        rateLimited: error?.type === 'RATE_LIMITED',
+        retryAfter: toJsonSafe(error?.parameters?.retry_after ?? null) ?? null,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.action === 'verify-empty') {
+    try {
+      const res = await store.list({ prefix, limit: 10 });
+      const keys = Array.isArray(res?.keys) ? res.keys : [];
+      return {
+        startedAt,
+        kind,
+        action: 'verify-empty',
+        empty: keys.length === 0,
+        remaining: keys.length,
+        sample: keys.map(String),
+        rateLimited: false,
+        retryAfter: null,
+        ok: true,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        startedAt,
+        kind,
+        action: 'verify-empty',
+        empty: false,
+        remaining: null,
+        sample: [],
+        rateLimited: error?.type === 'RATE_LIMITED',
+        retryAfter: toJsonSafe(error?.parameters?.retry_after ?? null) ?? null,
+        ok: false,
+        error: serializeSdkError(error),
+      };
+    }
+  }
+
+  if (input.action === 'rl-setup') {
+    const ttl = integer(input.ttl ?? 120, 30, 600);
+    await store.set(`${prefix}rl`, { rl: 1 }, { ttl });
+    return { startedAt, kind, action: 'rl-setup', key: `${prefix}rl`, ttl, ok: true };
+  }
+
+  if (input.action === 'rl-teardown') {
+    const deleted = Boolean(await store.delete(`${prefix}rl`));
+    return { startedAt, kind, action: 'rl-teardown', deleted, ok: true };
+  }
+
+  if (input.action === 'ratelimit') {
+    const mode = input.mode;
+    if (!['consistent', 'list', 'entries'].includes(mode)) throw new Error('Unknown ratelimit mode');
+    const attempts = integer(input.attempts ?? 100, 1, 200);
+    const budgetMs = integer(input.budgetMs ?? 15_000, 100, 25_000);
+    const callMode = (m) => {
+      if (m === 'consistent') return store.get(`${prefix}rl`, { consistent: true });
+      if (m === 'list') return store.list({ prefix, limit: 1 });
+      return store.entries({ prefix, limit: 1 });
+    };
+    let succeeded = 0;
+    let rateLimited = false;
+    let retryAfter = null;
+    let stoppedByTimeBudget = false;
+    let crossBucket = null;
+    let lastError = null;
+    for (let i = 0; i < attempts; i++) {
+      if (Date.now() - startedAt >= budgetMs) {
+        stoppedByTimeBudget = true;
+        break;
+      }
+      try {
+        await callMode(mode);
+        succeeded++;
+      } catch (error) {
+        lastError = serializeSdkError(error);
+        if (error?.type === 'RATE_LIMITED') {
+          rateLimited = true;
+          retryAfter = toJsonSafe(error?.parameters?.retry_after ?? null) ?? null;
+          crossBucket = {};
+          for (const other of ['consistent', 'list', 'entries']) {
+            if (other === mode) continue;
+            try {
+              await callMode(other);
+              crossBucket[other] = { ok: true, rateLimited: false, retryAfter: null, error: null };
+            } catch (crossErr) {
+              crossBucket[other] = {
+                ok: false,
+                rateLimited: crossErr?.type === 'RATE_LIMITED',
+                retryAfter: toJsonSafe(crossErr?.parameters?.retry_after ?? null) ?? null,
+                error: serializeSdkError(crossErr),
+              };
+            }
+          }
+        }
+        break;
+      }
+    }
+    return {
+      startedAt,
+      kind,
+      action: 'ratelimit',
+      mode,
+      attempts,
+      succeeded,
+      rateLimited,
+      retryAfter,
+      stoppedByTimeBudget,
+      crossBucket,
+      ok: true,
+      error: lastError,
+    };
+  }
+
+  throw new Error('Unknown kv action');
+}
+
+export default async function (input, ctx = {}) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Expected a probe input object');
   }
@@ -150,7 +890,7 @@ export default async function (input) {
       dbstat: 'SELECT sum(pgsize) AS bytes FROM dbstat',
     };
     if (!Object.hasOwn(queries, input.query)) throw new Error('Unknown read-only query');
-    return sdk.db.all(queries[input.query]);
+    return toJsonSafe(await sdk.db.all(queries[input.query])) ?? [];
   }
 
   if (input.kind === 'compact-empty-db') {
@@ -163,7 +903,7 @@ export default async function (input) {
   if (input.kind === 'transaction-check') {
     await sdk.db.run('SAVEPOINT capacity_check');
     try {
-      return await sdk.db.get('SELECT 1 AS ok');
+      return toJsonSafe(await sdk.db.get('SELECT 1 AS ok')) ?? null;
     } finally {
       await sdk.db.run('ROLLBACK TO capacity_check');
       await sdk.db.run('RELEASE capacity_check');
@@ -179,7 +919,7 @@ export default async function (input) {
       await sdk.db.run(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)`);
       try {
         await sdk.db.run(`INSERT INTO ${name}(payload) VALUES(randomblob(1024))`);
-        return await sdk.db.get(`SELECT count(*) AS rows, length(payload) AS bytes FROM ${name}`);
+        return toJsonSafe(await sdk.db.get(`SELECT count(*) AS rows, length(payload) AS bytes FROM ${name}`)) ?? null;
       } finally {
         await sdk.db.run(`DROP TABLE ${name}`);
       }
@@ -201,7 +941,64 @@ export default async function (input) {
     } else if (input.action !== 'status') {
       throw new Error('Unknown storage action');
     }
-    return sdk.db.get(`SELECT count(*) AS rows, coalesce(sum(length(payload)), 0) AS payloadBytes FROM ${name}`);
+    return toJsonSafe(await sdk.db.get(`SELECT count(*) AS rows, coalesce(sum(length(payload)), 0) AS payloadBytes FROM ${name}`)) ?? null;
+  }
+
+  if (input.kind === 'cache') {
+    return runStoreProbe(sdk.cache, 'cache', input, startedAt);
+  }
+
+  if (input.kind === 'kv') {
+    return runStoreProbe(sdk.kv, 'kv', input, startedAt);
+  }
+
+  if (input.kind === 'tasks') {
+    if (!sdk.tasks) throw new Error('sdk.tasks is not available in this runtime');
+    if (input.action === 'context') {
+      return {
+        startedAt,
+        kind: 'tasks',
+        action: 'context',
+        ctxTask: toJsonSafe(ctx?.task ?? null) ?? null,
+        enqueueAvailable: typeof sdk.tasks?.enqueue === 'function',
+        hasTaskError: typeof sdk.TaskError === 'function',
+      };
+    }
+    if (input.action === 'validation') {
+      const fakeTaskName = assertFakeTaskName(input.fakeTaskName);
+      const tryEnqueue = async (name, payload, opts) => {
+        try {
+          if (opts === undefined) await sdk.tasks.enqueue(name, payload);
+          else await sdk.tasks.enqueue(name, payload, opts);
+          return { ok: true, error: null };
+        } catch (error) {
+          return { ok: false, error: serializeSdkError(error) };
+        }
+      };
+      const checks = {
+        nullInput: await tryEnqueue(fakeTaskName, null),
+        arrayInput: await tryEnqueue(fakeTaskName, [1, 2]),
+        stringInput: await tryEnqueue(fakeTaskName, 'hello'),
+        bothDelayAndAt: await tryEnqueue(fakeTaskName, {}, { delay: 10, at: Math.floor(Date.now() / 1000) + 60 }),
+        negativeDelay: await tryEnqueue(fakeTaskName, {}, { delay: -1 }),
+        atMilliseconds: await tryEnqueue(fakeTaskName, {}, { at: Date.now() }),
+        delayOver24h: await tryEnqueue(fakeTaskName, {}, { delay: 86_401 }),
+        validNonexistent: await tryEnqueue(fakeTaskName, {}),
+      };
+      return { startedAt, kind: 'tasks', action: 'validation', fakeTaskName, checks };
+    }
+    if (input.action === 'payload-size') {
+      const fakeTaskName = assertFakeTaskName(input.fakeTaskName);
+      const jsonBytes = integer(input.jsonBytes, 16, 2_097_152);
+      const payload = { d: 'a'.repeat(jsonBytes - 8) };
+      try {
+        await sdk.tasks.enqueue(fakeTaskName, payload);
+        return { startedAt, kind: 'tasks', action: 'payload-size', fakeTaskName, jsonBytes, ok: true, error: null };
+      } catch (error) {
+        return { startedAt, kind: 'tasks', action: 'payload-size', fakeTaskName, jsonBytes, ok: false, error: serializeSdkError(error) };
+      }
+    }
+    throw new Error('Unknown tasks action');
   }
 
   throw new Error('Unknown probe kind');
