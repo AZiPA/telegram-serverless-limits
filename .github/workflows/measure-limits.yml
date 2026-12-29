@@ -29,16 +29,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 24
+          node-version-file: '.nvmrc'
           cache: 'npm'
-          cache-dependency-path: 'package.json'
 
       - name: Install dependencies (without lockfile)
         run: npm install --no-audit --no-fund
@@ -96,7 +95,7 @@ jobs:
 
       - name: Upload Generated Reports Artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: benchmark-reports
           path: reports/
