@@ -16,10 +16,12 @@ on:
           - cpu
           - parallel
           - buffers
+          - sqlite
           - storage
           - cache
           - kv
           - tasks
+          - sandbox
           - cleanup
 
 jobs:
@@ -67,20 +69,17 @@ jobs:
 
       - name: Conditionally run Concurrency & Throughput probe
         if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'parallel'
-        run: |
-          npm run probe -- parallel || {
-            echo "Parallel probe completed: 16-call batch encountered expected management API rate limiting (HTTP 429)."
-          }
+        run: npm run probe -- parallel
 
-      - name: Conditionally run Binary ArrayBuffer Limits probe
+      - name: Conditionally run Binary ArrayBuffer & WebAssembly Memory probe
         if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'buffers'
-        run: |
-          node experiments/buffer-limit.mjs survey
-          node experiments/buffer-limit.mjs single 6442450944 fill
-          node experiments/buffer-limit.mjs single 8589934592 edges
-          node experiments/buffer-limit.mjs single 8589934593 edges
+        run: node experiments/buffer-limit.mjs discover
 
-      - name: Conditionally run SQLite Storage Quota probe
+      - name: Conditionally run Read-Only SQLite Limits probe
+        if: github.event.inputs.phase == 'sqlite'
+        run: npm run probe -- sqlite
+
+      - name: Conditionally run SQLite Storage Quota & Boundaries probe
         if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'storage'
         run: npm run probe -- storage
 
@@ -95,6 +94,10 @@ jobs:
       - name: Conditionally run Background Tasks (tasks/) probe
         if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'tasks'
         run: npm run probe -- tasks
+
+      - name: Conditionally run Sandbox, Wall-Clock & /manage/run Limits probe
+        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'sandbox'
+        run: npm run probe -- sandbox
 
       - name: Conditionally run Manual Cleanup
         if: github.event.inputs.phase == 'cleanup'
