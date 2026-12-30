@@ -22,7 +22,14 @@ on:
           - kv
           - tasks
           - sandbox
+          - deployed
+          - manage-ratelimit
           - cleanup
+      include_deployed:
+        description: 'Include Phase 2 deployed probes (temporarily deploys tasks/probeWorker & restores state) when phase is all'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   benchmark:
@@ -56,51 +63,61 @@ jobs:
           npm run diagnose
 
       - name: Conditionally run Diagnostics probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'diagnostics'
+        if: inputs.phase == 'all' || inputs.phase == 'diagnostics'
         run: node experiments/run.mjs metadata
 
       - name: Conditionally run JavaScript Heap Memory probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'memory'
+        if: inputs.phase == 'all' || inputs.phase == 'memory'
         run: npm run probe -- memory
 
       - name: Conditionally run Continuous CPU Execution probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'cpu'
+        if: inputs.phase == 'all' || inputs.phase == 'cpu'
         run: npm run probe -- cpu
 
       - name: Conditionally run Concurrency & Throughput probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'parallel'
+        if: inputs.phase == 'all' || inputs.phase == 'parallel'
         run: npm run probe -- parallel
 
       - name: Conditionally run Binary ArrayBuffer & WebAssembly Memory probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'buffers'
+        if: inputs.phase == 'all' || inputs.phase == 'buffers'
         run: node experiments/buffer-limit.mjs discover
 
       - name: Conditionally run Read-Only SQLite Limits probe
-        if: github.event.inputs.phase == 'sqlite'
+        if: inputs.phase == 'sqlite'
         run: npm run probe -- sqlite
 
       - name: Conditionally run SQLite Storage Quota & Boundaries probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'storage'
+        if: inputs.phase == 'all' || inputs.phase == 'storage'
         run: npm run probe -- storage
 
       - name: Conditionally run Volatile Cache (sdk/cache) probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'cache'
+        if: inputs.phase == 'all' || inputs.phase == 'cache'
         run: npm run probe -- cache
 
       - name: Conditionally run Persistent KV (sdk/kv) probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'kv'
+        if: inputs.phase == 'all' || inputs.phase == 'kv'
         run: npm run probe -- kv
 
       - name: Conditionally run Background Tasks (tasks/) probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'tasks'
+        if: inputs.phase == 'all' || inputs.phase == 'tasks'
         run: npm run probe -- tasks
 
       - name: Conditionally run Sandbox, Wall-Clock & /manage/run Limits probe
-        if: github.event.inputs.phase == 'all' || github.event.inputs.phase == 'sandbox'
+        if: inputs.phase == 'all' || inputs.phase == 'sandbox'
         run: npm run probe -- sandbox
 
+      - name: Conditionally run Phase 2 Deployed Limits probe
+        if: inputs.phase == 'deployed' || (inputs.phase == 'all' && inputs.include_deployed == true)
+        env:
+          TGCLOUD_ALLOW_DEPLOY: '1'
+        run: npm run probe -- deployed
+
+      - name: Conditionally run Management API Rate Limit probe
+        if: inputs.phase == 'all' || inputs.phase == 'manage-ratelimit'
+        run: npm run probe -- manage-ratelimit
+
       - name: Conditionally run Manual Cleanup
-        if: github.event.inputs.phase == 'cleanup'
+        if: inputs.phase == 'cleanup'
         run: npm run probe -- cleanup
 
       - name: Ensure SQLite Storage Cleanup Post-Step
@@ -126,6 +143,19 @@ jobs:
               npm run probe -- kv-cleanup
             else
               echo "KV storage probe already confirmed cleaned."
+            fi
+          fi
+
+      - name: Ensure Deployed Probes Cleanup Post-Step
+        if: always()
+        run: |
+          if [ -f reports/deployed-state.json ]; then
+            NEEDS_CLEANUP=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; try { const s = JSON.parse(readFileSync('reports/deployed-state.json', 'utf8')); console.log(s?.cleaned === true ? 'no' : 'yes'); } catch (e) { console.log(e?.code === 'ENOENT' ? 'no' : 'yes'); }")
+            if [ "$NEEDS_CLEANUP" != "no" ]; then
+              echo "Cleaning up unfinished deployed probes state..."
+              npm run probe -- deployed-cleanup
+            else
+              echo "Deployed probes already confirmed cleaned."
             fi
           fi
 
