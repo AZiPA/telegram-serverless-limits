@@ -1,0 +1,20 @@
+{
+  "prefix": "__tg_probe_fdd9f309bd66:",
+  "appId": "app8879561365",
+  "cliVersion": "0.3.0",
+  "startedAt": "2026-12-29T10:38:51.715Z",
+  "ttlSeconds": 3600,
+  "sentinelCreated": true,
+  "varKeyCreated": false,
+  "highWaterEntriesKeys": 0,
+  "highWaterPayloadKeys": 0,
+  "keysWritten": 576,
+  "highWaterMainKeys": 576,
+  "refinedKeysWritten": 0,
+  "highWaterRefinedKeys": 0,
+  "totalKeyBytes": 16625,
+  "totalValueJsonBytes": 37748752,
+  "ambiguousBatches": 0,
+  "cleaned": true,
+  "cleanedAt": "2026-12-29T10:50:44.061Z"
+}

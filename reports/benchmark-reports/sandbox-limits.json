@@ -1,0 +1,420 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T11:00:56.707Z",
+  "appId": "app8879561365",
+  "wallClock": {
+    "module": "endpoints/capacityProbe",
+    "limitConfirmed": true,
+    "terminationMs": 3001.2598037720004,
+    "largestPassingServerMs": 1501.4855861664,
+    "sdkIo": {
+      "op": "cache-get",
+      "passCheck": {
+        "ok": true,
+        "serverMs": 1501.4855861664,
+        "calls": 1127,
+        "clockAdvanced": true,
+        "clockFrozenAcrossAwait": false,
+        "stoppedReason": "time-budget",
+        "error": null
+      },
+      "ceilingCheck": {
+        "ok": false,
+        "wallTimerExceeded": true,
+        "serverMs": 3001.2598037720004,
+        "calls": null,
+        "clockAdvanced": null,
+        "clockFrozenAcrossAwait": null,
+        "error": {
+          "message": "Terminated: Wall timer exceeded",
+          "type": "CODE_RUN_FAILED",
+          "code": 400,
+          "httpStatus": 400,
+          "parameters": {
+            "time": 3.001259803772,
+            "log": []
+          },
+          "rawEnvelope": {
+            "ok": false,
+            "description": "Terminated: Wall timer exceeded",
+            "error_code": 400,
+            "error_type": "CODE_RUN_FAILED",
+            "parameters": {
+              "time": 3.001259803772,
+              "log": []
+            }
+          }
+        }
+      }
+    },
+    "fetchDelay": {
+      "attempted": true,
+      "host": "https://httpbun.com",
+      "pass2s": {
+        "ok": true,
+        "status": 200,
+        "serverMs": 2279.9091339111,
+        "elapsedMs": 2278,
+        "clockAdvanced": true
+      },
+      "ceiling5s": {
+        "ok": false,
+        "wallTimerExceeded": true,
+        "status": null,
+        "serverMs": 3001.3225078583,
+        "error": {
+          "message": "Terminated: Wall timer exceeded",
+          "type": "CODE_RUN_FAILED",
+          "code": 400,
+          "httpStatus": 400,
+          "parameters": {
+            "time": 3.0013225078583,
+            "log": []
+          },
+          "rawEnvelope": {
+            "ok": false,
+            "description": "Terminated: Wall timer exceeded",
+            "error_code": 400,
+            "error_type": "CODE_RUN_FAILED",
+            "parameters": {
+              "time": 3.0013225078583,
+              "log": []
+            }
+          }
+        }
+      },
+      "wallLimitConfirmed": true,
+      "terminationMs": 3001.3225078583
+    }
+  },
+  "manageRunPayloads": {
+    "argsSize": {
+      "largestPassingBytes": 2096128,
+      "smallestFailingBytes": 2097152,
+      "limitConfirmed": true,
+      "granularityBytes": 1024,
+      "failHttpStatus": 500,
+      "wallTimerExceeded": false,
+      "error": {
+        "message": "Invalid JSON response (HTTP 500)",
+        "type": "INVALID_JSON",
+        "code": null,
+        "httpStatus": 500,
+        "parameters": null,
+        "rawValue": null,
+        "rawResponse": "ERROR"
+      }
+    },
+    "sourcesSize": {
+      "largestPassingBytes": 1048576,
+      "smallestFailingBytes": 1049600,
+      "limitConfirmed": true,
+      "granularityBytes": 1024,
+      "failHttpStatus": 400,
+      "wallTimerExceeded": false,
+      "error": {
+        "message": "Module code is too long (max 1048576 bytes)",
+        "type": "MODULE_CODE_TOO_LONG",
+        "code": 400,
+        "httpStatus": 400,
+        "parameters": null,
+        "rawEnvelope": {
+          "ok": false,
+          "description": "Module code is too long (max 1048576 bytes)",
+          "error_code": 400,
+          "error_type": "MODULE_CODE_TOO_LONG"
+        }
+      }
+    },
+    "returnSize": {
+      "largestPassingBytes": 2096128,
+      "smallestFailingBytes": 2097152,
+      "limitConfirmed": true,
+      "granularityBytes": 1024,
+      "failHttpStatus": 400,
+      "wallTimerExceeded": false,
+      "error": {
+        "message": "Invalid run result: cannot convert to JSValue: Max serialized size reached",
+        "type": "CODE_RUN_FAILED",
+        "code": 400,
+        "httpStatus": 400,
+        "parameters": {
+          "time": 0.007143497467041,
+          "log": []
+        },
+        "rawEnvelope": {
+          "ok": false,
+          "description": "Invalid run result: cannot convert to JSValue: Max serialized size reached",
+          "error_code": 400,
+          "error_type": "CODE_RUN_FAILED",
+          "parameters": {
+            "time": 0.007143497467041,
+            "log": []
+          }
+        }
+      }
+    }
+  },
+  "consoleLogs": {
+    "singleLine": {
+      "truncated": true,
+      "truncatedAtChars": 1002,
+      "maxCapturedChars": 1002,
+      "runs": [
+        {
+          "emittedChars": 1024,
+          "ok": true,
+          "capturedChars": 1002,
+          "truncated": true,
+          "error": null
+        }
+      ]
+    },
+    "entryCount": {
+      "capObserved": true,
+      "maxCapturedEntries": 128,
+      "runs": [
+        {
+          "emitted": 100,
+          "ok": true,
+          "captured": 100,
+          "serverMs": 8.6808204650879,
+          "error": null
+        },
+        {
+          "emitted": 500,
+          "ok": true,
+          "captured": 128,
+          "serverMs": 14.629125595093,
+          "error": null
+        }
+      ]
+    },
+    "totalBytes": {
+      "capObserved": true,
+      "lineCharsUsed": 970,
+      "maxCapturedBytes": 124160,
+      "runs": [
+        {
+          "emittedEntries": 64,
+          "lineChars": 970,
+          "emittedBytes": 62080,
+          "ok": true,
+          "capturedEntries": 64,
+          "capturedBytes": 62080,
+          "truncatedEntries": 0,
+          "error": null
+        },
+        {
+          "emittedEntries": 256,
+          "lineChars": 970,
+          "emittedBytes": 248320,
+          "ok": true,
+          "capturedEntries": 128,
+          "capturedBytes": 124160,
+          "truncatedEntries": 0,
+          "error": null
+        }
+      ]
+    }
+  },
+  "outboundFetch": {
+    "activeBase": "https://httpbun.com",
+    "connectivityChecks": [
+      {
+        "base": "https://httpbun.com",
+        "outcomeClass": "ok",
+        "httpStatus": 200,
+        "serverMs": 196.04706764221,
+        "error": null
+      }
+    ],
+    "ssrf": {
+      "startedAt": 1798541976766,
+      "kind": "fetch-probe",
+      "action": "ssrf-check",
+      "results": [
+        {
+          "url": "http://127.0.0.1/",
+          "blocked": false,
+          "httpStatus": 403,
+          "error": null
+        },
+        {
+          "url": "http://169.254.169.254/",
+          "blocked": false,
+          "httpStatus": 403,
+          "error": null
+        }
+      ],
+      "ok": true
+    },
+    "redirects": {
+      "tested": true,
+      "host": "https://httpbun.com",
+      "largestPassingHops": 10,
+      "smallestFailingHops": 19,
+      "failOutcomeClass": "wall_timer_exceeded",
+      "error": {
+        "message": "Terminated: Wall timer exceeded",
+        "type": "CODE_RUN_FAILED",
+        "code": 400,
+        "httpStatus": 400,
+        "parameters": {
+          "time": 3.0013484954834,
+          "log": []
+        },
+        "rawEnvelope": {
+          "ok": false,
+          "description": "Terminated: Wall timer exceeded",
+          "error_code": 400,
+          "error_type": "CODE_RUN_FAILED",
+          "parameters": {
+            "time": 3.0013484954834,
+            "log": []
+          }
+        }
+      },
+      "runs": [
+        {
+          "hops": 1,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 346.13037109375
+        },
+        {
+          "hops": 5,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 1004.3094158173001,
+          "error": null
+        },
+        {
+          "hops": 10,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 1740.9780025482,
+          "error": null
+        },
+        {
+          "hops": 19,
+          "outcomeClass": "wall_timer_exceeded",
+          "httpStatus": null,
+          "serverMs": 3001.3484954834003,
+          "error": {
+            "message": "Terminated: Wall timer exceeded",
+            "type": "CODE_RUN_FAILED",
+            "code": 400,
+            "httpStatus": 400,
+            "parameters": {
+              "time": 3.0013484954834,
+              "log": []
+            },
+            "rawEnvelope": {
+              "ok": false,
+              "description": "Terminated: Wall timer exceeded",
+              "error_code": 400,
+              "error_type": "CODE_RUN_FAILED",
+              "parameters": {
+                "time": 3.0013484954834,
+                "log": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    "burst": {
+      "target": "https://httpbun.com/status/200",
+      "largestCleanBurst": null,
+      "failOutcomeClass": "platform_rejection",
+      "runs": [
+        {
+          "requested": 10,
+          "outcomeClass": "platform_rejection",
+          "attempted": null,
+          "succeeded": null,
+          "httpStatusCounts": null,
+          "platformErrorCount": null,
+          "stoppedByTimeBudget": null,
+          "stoppedByFrozenClock": null,
+          "clockFrozenAcrossAwait": null,
+          "serverMs": 370.80812454223997,
+          "error": {
+            "message": "Invalid run result: Cannot convert: v8::Object key is not a string",
+            "type": "CODE_RUN_FAILED",
+            "code": 400,
+            "httpStatus": 400,
+            "parameters": {
+              "time": 0.37080812454224,
+              "log": []
+            },
+            "rawEnvelope": {
+              "ok": false,
+              "description": "Invalid run result: Cannot convert: v8::Object key is not a string",
+              "error_code": 400,
+              "error_type": "CODE_RUN_FAILED",
+              "parameters": {
+                "time": 0.37080812454224,
+                "log": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    "requestBody": {
+      "tested": true,
+      "host": "https://httpbun.com",
+      "largestPassingBytes": 10485760,
+      "smallestFailingBytes": null,
+      "failOutcomeClass": null,
+      "failHttpStatus": null,
+      "error": null,
+      "runs": [
+        {
+          "bodyBytes": 65536,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 392.67301559448,
+          "error": null
+        },
+        {
+          "bodyBytes": 524288,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 205.12580871582,
+          "error": null
+        },
+        {
+          "bodyBytes": 1048576,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 184.21483039856,
+          "error": null
+        },
+        {
+          "bodyBytes": 2097152,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 186.50341033936,
+          "error": null
+        },
+        {
+          "bodyBytes": 5242880,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 213.82308006287002,
+          "error": null
+        },
+        {
+          "bodyBytes": 10485760,
+          "outcomeClass": "ok",
+          "httpStatus": 200,
+          "serverMs": 265.46835899353,
+          "error": null
+        }
+      ]
+    }
+  }
+}

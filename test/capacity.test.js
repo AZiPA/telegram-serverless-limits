@@ -1,9 +1,41 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { discoverBuffers } from '../experiments/buffer-limit.mjs';
 
 const source = await readFile(new URL('../experiments/runtime.js', import.meta.url), 'utf8');
+const workerSource = await readFile(new URL('../experiments/probe-worker.js', import.meta.url), 'utf8');
+
+function isV8ArrayIndexKey(key) {
+  if (typeof key !== 'string' || key.length === 0 || key.length > 10) return false;
+  if (key === '0') return true;
+  if (key[0] < '1' || key[0] > '9') return false;
+  for (let i = 1; i < key.length; i++) {
+    if (key[i] < '0' || key[i] > '9') return false;
+  }
+  return Number(key) <= 4_294_967_294;
+}
+
+function assertNoNumericObjectKeys(value, label = 'probe result', path = '$') {
+  if (value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoNumericObjectKeys(value[i], label, `${path}[${i}]`);
+    }
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    assert.equal(
+      isV8ArrayIndexKey(key),
+      false,
+      `${label} contains numeric V8 array-index object key "${key}" at ${path}.${key}`,
+    );
+    assertNoNumericObjectKeys(value[key], label, `${path}.${key}`);
+  }
+}
 
 function assertJsonSerializable(value, label = 'probe result') {
   let json;
@@ -11,7 +43,9 @@ function assertJsonSerializable(value, label = 'probe result') {
     json = JSON.stringify(value);
   }, `${label} must be strictly JSON-serializable`);
   assert.equal(typeof json, 'string', `${label} must serialize to a JSON string`);
-  return JSON.parse(json);
+  const parsed = JSON.parse(json);
+  assertNoNumericObjectKeys(parsed, label);
+  return parsed;
 }
 
 async function probe(db = {}) {
@@ -903,11 +937,596 @@ test('runtime sandbox actions (noop, echo-size, return-size, console-probe, fetc
   assertJsonSerializable(ssrf, 'fetch ssrf-check');
   assert.equal(ssrf.results.every(r => r.blocked), true);
 
-  const burst = await run({ kind: 'fetch-probe', action: 'burst', url: 'https://example.com/get', count: 6, concurrency: 3, budgetMs: 1_800 });
-  assertJsonSerializable(burst, 'fetch burst');
+  const burst = assertJsonSerializable(await run({ kind: 'fetch-probe', action: 'burst', url: 'https://example.com/get', count: 6, concurrency: 3, budgetMs: 1_800 }), 'fetch burst');
   assert.equal(burst.ok, true);
   assert.equal(burst.succeeded, 6);
+  assert.deepEqual(burst.httpStatusCounts, { http_200: 6 });
 
   // Reject non-https URL on single/burst
   await assert.rejects(() => run({ kind: 'fetch-probe', action: 'single', url: 'http://example.com/get' }));
+});
+
+test('assertNoNumericObjectKeys rejects plain-object numeric keys and runtime toJsonSafe preserves arrays while rewriting numeric object keys', async () => {
+  assert.throws(
+    () => assertJsonSerializable({ nested: { '200': 5 } }, 'bad numeric key'),
+    /numeric V8 array-index object key "200"/,
+  );
+  assert.doesNotThrow(() => assertJsonSerializable({ items: [1, { ok: [2, 3], '4294967295': 'uint32-max', '01': 'leading-zero', http_200: 1 }] }, 'valid arrays and non-index keys'));
+
+  const prefix = '__tg_probe_123456abcdef:';
+  const weirdKv = {
+    async set() {
+      const err = makeSdkError('KvError', 'LIMIT_EXCEEDED', 'Numeric key error', {
+        0: 'zero',
+        200: 'two-hundred',
+        4294967294: 'max-index',
+        4294967295: 'not-array-index',
+        list: ['a', { 1: 'inside-array' }],
+      });
+      err['7'] = { 42: 'raw-numeric' };
+      throw err;
+    },
+  };
+  const run = await probeWithSdk({
+    db: {},
+    kv: weirdKv,
+    tasks: { async enqueue() {} },
+  });
+
+  const errRes = await run({ kind: 'kv', action: 'key-size', prefix, length: 64 });
+  const parsedErr = assertJsonSerializable(errRes, 'numeric-key SDK error');
+  assert.equal(parsedErr.error.parameters.k_0, 'zero');
+  assert.equal(parsedErr.error.parameters.k_200, 'two-hundred');
+  assert.equal(parsedErr.error.parameters.k_4294967294, 'max-index');
+  assert.equal(parsedErr.error.parameters['4294967295'], 'not-array-index');
+  assert.ok(Array.isArray(parsedErr.error.parameters.list), 'arrays inside toJsonSafe must remain arrays');
+  assert.deepEqual(parsedErr.error.parameters.list, ['a', { k_1: 'inside-array' }]);
+  assert.deepEqual(parsedErr.error.raw.k_7, { k_42: 'raw-numeric' });
+
+  const ctxRes = await run(
+    { kind: 'tasks', action: 'context' },
+    { task: { name: 'capacityProbe', items: [10, 20], map: { 0: 'first', 200: 'ok' } } },
+  );
+  const parsedCtx = assertJsonSerializable(ctxRes, 'tasks context numeric keys');
+  assert.deepEqual(parsedCtx.ctxTask.items, [10, 20]);
+  assert.deepEqual(parsedCtx.ctxTask.map, { k_0: 'first', k_200: 'ok' });
+});
+
+test('runtime wasm-memory touch:pages commits OS pages with configurable strideBytes and validates stride alignment', async () => {
+  const run = await probe();
+
+  const defaultStride = await run({ kind: 'wasm-memory', pages: 4, mode: 'initial', touch: 'pages' });
+  assertJsonSerializable(defaultStride, 'wasm-memory pages 4KiB');
+  assert.equal(defaultStride.ok, true);
+  assert.equal(defaultStride.strideBytes, 4096);
+  assert.equal(defaultStride.actualByteLength, 4 * 65_536);
+  assert.equal(defaultStride.verifiedPages, 64);
+  assert.equal(defaultStride.committedBytes, 64 * 4096);
+
+  const coarseStride = await run({ kind: 'wasm-memory', pages: 4, mode: 'initial', touch: 'pages', strideBytes: 16_384 });
+  assertJsonSerializable(coarseStride, 'wasm-memory pages 16KiB');
+  assert.equal(coarseStride.ok, true);
+  assert.equal(coarseStride.strideBytes, 16_384);
+  assert.equal(coarseStride.verifiedPages, 16);
+  assert.equal(coarseStride.committedBytes, 16 * 4096);
+
+  await assert.rejects(() => run({ kind: 'wasm-memory', pages: 1, touch: 'pages', strideBytes: 4097 }), /multiple of 4096/);
+  await assert.rejects(() => run({ kind: 'wasm-memory', pages: 1, touch: 'pages', strideBytes: 2048 }));
+  await assert.rejects(() => run({ kind: 'wasm-memory', pages: 1, touch: 'invalid' }));
+});
+
+test('runtime tasks-deployed covers kv-get, enqueue-one, enqueue-payload-size, enqueue-burst, and safety guards', async () => {
+  const prefix = '__tg_probe_fedcba987654:';
+  const kvCalls = [];
+  const kvData = new Map([
+    [`${prefix}r1`, { status: 'completed', map: { 200: 'ok' }, items: [1, 2] }],
+    [`${prefix}r2`, { status: 'running', slice: 3 }],
+  ]);
+  let rateLimitKv = false;
+  const mockKv = {
+    async get(key, opts) {
+      kvCalls.push({ method: 'get', key, opts: opts === undefined ? undefined : JSON.parse(JSON.stringify(opts)) });
+      if (rateLimitKv) throw makeSdkError('KvError', 'RATE_LIMITED', 'Slow down', { retry_after: 4 });
+      return kvData.has(key) ? kvData.get(key) : null;
+    },
+    async getMany(keys, opts) {
+      kvCalls.push({ method: 'getMany', keys: [...keys], opts: opts === undefined ? undefined : JSON.parse(JSON.stringify(opts)) });
+      if (rateLimitKv) throw makeSdkError('KvError', 'RATE_LIMITED', 'Slow down', { retry_after: 4 });
+      return keys.map(k => (kvData.has(k) ? kvData.get(k) : null));
+    },
+  };
+
+  const enqueued = [];
+  let burstLimit = Infinity;
+  let maxPayloadBytes = 65_536;
+  const mockTasks = {
+    async enqueue(name, payload, opts) {
+      if (enqueued.length >= burstLimit) {
+        throw makeSdkError('TaskError', 'LIMIT_EXCEEDED', 'Too many enqueues', { limit: 'enqueues_per_run' });
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+      if (bytes > maxPayloadBytes) {
+        throw makeSdkError('TaskError', 'LIMIT_EXCEEDED', 'Payload too large', { limit: 'payload_size' });
+      }
+      if (opts?.delay !== undefined && opts.delay > 86_400) {
+        throw makeSdkError('TaskError', 'LIMIT_EXCEEDED', 'Delay over 24h', { limit: 'delay' });
+      }
+      enqueued.push({
+        name,
+        payload: JSON.parse(JSON.stringify(payload)),
+        opts: opts === undefined ? undefined : JSON.parse(JSON.stringify(opts)),
+      });
+    },
+  };
+  const run = await probeWithSdk({ db: {}, kv: mockKv, tasks: mockTasks });
+
+  // Safety guards reject before touching SDK
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'enqueue-one', taskName: 'notProbeWorker' }));
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'enqueue-one', payload: [1, 2] }));
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'enqueue-one', payload: { prefix: 'bad:' } }));
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'kv-get', prefix: 'bad:', keys: ['r1'] }));
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'kv-get', prefix, keys: ['../bad'] }));
+  await assert.rejects(() => run({ kind: 'tasks-deployed', action: 'enqueue-burst', mode: 'bogus' }));
+  assert.equal(enqueued.length, 0);
+  assert.equal(kvCalls.length, 0);
+
+  // kv-get single consistent, single eventual, multi consistent, and RATE_LIMITED
+  const g1 = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'kv-get', prefix, keys: ['r1'] }), 'kv-get single');
+  assert.equal(g1.ok, true);
+  assert.deepEqual(g1.values, [{ status: 'completed', map: { k_200: 'ok' }, items: [1, 2] }]);
+  assert.deepEqual(kvCalls[0], { method: 'get', key: `${prefix}r1`, opts: { consistent: true } });
+
+  const g1Ev = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'kv-get', prefix, keys: ['r1'], consistent: false }), 'kv-get eventual');
+  assert.equal(g1Ev.ok, true);
+  assert.equal(kvCalls[1].opts, undefined);
+
+  const g2 = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'kv-get', prefix, keys: ['r1', 'r2', 'missing'] }), 'kv-get many');
+  assert.equal(g2.ok, true);
+  assert.equal(g2.values.length, 3);
+  assert.equal(g2.values[2], null);
+  assert.deepEqual(kvCalls[2].opts, { consistent: true });
+
+  rateLimitKv = true;
+  const gRl = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'kv-get', prefix, keys: ['r1'] }), 'kv-get ratelimited');
+  assert.equal(gRl.ok, false);
+  assert.equal(gRl.rateLimited, true);
+  assert.equal(gRl.retryAfter, 4);
+  rateLimitKv = false;
+
+  // enqueue-one with delay, at, and error capture
+  const e1 = assertJsonSerializable(await run({
+    kind: 'tasks-deployed',
+    action: 'enqueue-one',
+    payload: { action: 'smoke', prefix, resultKey: 'smoke_1' },
+    delay: 5,
+  }), 'enqueue-one delay');
+  assert.equal(e1.ok, true);
+  assert.equal(enqueued[0].name, 'probeWorker');
+  assert.deepEqual(enqueued[0].opts, { delay: 5 });
+
+  const eOver = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'enqueue-one', delay: 86_401 }), 'enqueue-one over 24h');
+  assert.equal(eOver.ok, false);
+  assert.equal(eOver.error.type, 'LIMIT_EXCEEDED');
+
+  // enqueue-payload-size exact byte math
+  const pOk = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'enqueue-payload-size', jsonBytes: 128 }), 'enqueue-payload-size ok');
+  assert.equal(pOk.ok, true);
+  assert.equal(pOk.actualJsonBytes, 128);
+  const pFail = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'enqueue-payload-size', jsonBytes: 70_000 }), 'enqueue-payload-size fail');
+  assert.equal(pFail.ok, false);
+  assert.equal(pFail.error.type, 'LIMIT_EXCEEDED');
+
+  // enqueue-burst sequential hitting per-run cap at 10
+  enqueued.length = 0;
+  burstLimit = 10;
+  const bSeq = assertJsonSerializable(await run({ kind: 'tasks-deployed', action: 'enqueue-burst', count: 15, mode: 'sequential' }), 'enqueue-burst sequential');
+  assert.equal(bSeq.ok, false);
+  assert.equal(bSeq.succeeded, 10);
+  assert.equal(bSeq.firstFailedAt, 11);
+  assert.equal(bSeq.error.type, 'LIMIT_EXCEEDED');
+
+  // enqueue-burst parallel with concurrencyBatch
+  enqueued.length = 0;
+  burstLimit = 3;
+  const bPar = assertJsonSerializable(await run({
+    kind: 'tasks-deployed',
+    action: 'enqueue-burst',
+    count: 5,
+    mode: 'parallel',
+    concurrencyBatch: { prefix, slotStart: 10, targetMs: 500 },
+  }), 'enqueue-burst parallel');
+  assert.equal(bPar.ok, false);
+  assert.equal(bPar.succeeded, 3);
+  assert.equal(bPar.failed, 2);
+  assert.equal(enqueued[0].payload.action, 'concurrency-slot');
+  assert.equal(enqueued[0].payload.slot, 10);
+  assert.equal(enqueued[0].payload.resultKey, 'conc_10');
+});
+
+async function loadProbeWorker(exportsObj, { nowFn } = {}) {
+  const ctxGlobals = nowFn ? { __now: nowFn } : {};
+  const context = vm.createContext(ctxGlobals);
+  if (nowFn) vm.runInContext('Date.now = __now;', context);
+  const names = Object.keys(exportsObj);
+  const sdk = new vm.SyntheticModule(names, function () {
+    for (const name of names) this.setExport(name, exportsObj[name]);
+  }, { context });
+  const module = new vm.SourceTextModule(workerSource, { context });
+  await module.link((name) => {
+    assert.equal(name, 'sdk', `probe-worker.js must be 100% self-contained (unexpected import: ${name})`);
+    return sdk;
+  });
+  await module.evaluate();
+  return module.namespace.default;
+}
+
+test('probe-worker.js is self-contained in node:vm and covers noop, smoke, cpu-slices cap, cpu-sync, wall-clock, memory, ipc, and concurrency-slot', async () => {
+  const prefix = '__tg_probe_112233abcdef:';
+  let fakeNow = 1_700_000_000_000;
+  const kvWrites = [];
+  const kvStore = new Map();
+  const mockKv = {
+    async set(key, value, opts) {
+      const stored = assertJsonSerializable(value, `worker kv.set(${key})`);
+      kvWrites.push({ key, value: stored, opts: opts === undefined ? undefined : JSON.parse(JSON.stringify(opts)) });
+      kvStore.set(key, stored);
+      return true;
+    },
+    async getMany(keys) {
+      return keys.map(k => (kvStore.has(k) ? kvStore.get(k) : null));
+    },
+  };
+  let cacheTicks = 0;
+  const mockCache = {
+    async get() {
+      cacheTicks++;
+      fakeNow += 500;
+      return null;
+    },
+  };
+  let dbCalls = 0;
+  const mockDb = {
+    async get() {
+      dbCalls++;
+      fakeNow += 500;
+      return { ok: 1 };
+    },
+    async all(sql, params) {
+      dbCalls++;
+      if (sql.includes('randomblob')) {
+        return Array.from({ length: params[':rows'] }, (_, i) => ({
+          n: i + 1,
+          payload: new Uint8Array(params[':sz']),
+        }));
+      }
+      return [];
+    },
+  };
+  const fetchCalls = [];
+  const mockFetch = async (url) => {
+    fetchCalls.push(url);
+    if (url.startsWith('https://bad.example')) {
+      return { status: 503, ok: false, async text() { return 'unavailable'; } };
+    }
+    if (url.startsWith('https://throw.example')) {
+      throw new Error('ECONNRESET');
+    }
+    const m = url.match(/\/delay\/(\d+)$/);
+    const sec = m ? Number(m[1]) : 1;
+    fakeNow += sec * 1000;
+    return { status: 200, ok: true, async text() { return 'ok'; } };
+  };
+
+  const worker = await loadProbeWorker(
+    { kv: mockKv, cache: mockCache, db: mockDb, fetch: mockFetch },
+    { nowFn: () => fakeNow },
+  );
+
+  // noop variants do not touch KV
+  await worker({ noop: true });
+  await worker({ action: 'noop' });
+  await worker(null);
+  await worker([]);
+  assert.equal(kvWrites.length, 0);
+
+  // validation guards
+  await assert.rejects(() => worker({ action: 'smoke', prefix: 'bad:', resultKey: 'x' }));
+  await assert.rejects(() => worker({ action: 'smoke', prefix, resultKey: '../bad' }));
+  await assert.rejects(() => worker({ action: 'unknown', prefix, resultKey: 'x' }));
+  assert.equal(kvWrites.length, 0);
+
+  // smoke + numeric key sanitization + array preservation in ctx.task
+  await worker(
+    { action: 'smoke', prefix, resultKey: 'smoke_1' },
+    { task: { name: 'probeWorker', enqueued_at: 100, tags: ['a', 'b'], codes: { 200: 'ok' } } },
+  );
+  const smokeRes = kvStore.get(`${prefix}smoke_1`);
+  assert.equal(smokeRes.status, 'completed');
+  assert.equal(smokeRes.action, 'smoke');
+  assert.equal(smokeRes.elapsedMs, 500);
+  assert.deepEqual(smokeRes.ctxTask.tags, ['a', 'b']);
+  assert.deepEqual(smokeRes.ctxTask.codes, { k_200: 'ok' });
+
+  // cpu-slices enforces elapsed-time cap (stoppedByCap: true, stopReason: 'max-seconds')
+  kvWrites.length = 0;
+  await worker({
+    action: 'cpu-slices',
+    prefix,
+    resultKey: 'cpu_s1',
+    sliceIterations: 1_000,
+    maxSlices: 50,
+    maxSeconds: 1,
+  });
+  const cpuFinal = kvStore.get(`${prefix}cpu_s1`);
+  assert.equal(cpuFinal.status, 'completed');
+  assert.equal(cpuFinal.stoppedByCap, true);
+  assert.equal(cpuFinal.stopReason, 'max-seconds');
+  assert.equal(cpuFinal.slice, 2); // 2 ticks * 500ms = 1000ms >= 1s
+  assert.equal(kvWrites[0].value.status, 'started');
+  assert.equal(kvWrites[1].value.status, 'running');
+  assert.equal(kvWrites[2].value.status, 'completed');
+
+  // cpu-slices max-slices cap when elapsedMs stays below maxSeconds
+  await worker({
+    action: 'cpu-slices',
+    prefix,
+    resultKey: 'cpu_s2',
+    sliceIterations: 1_000,
+    maxSlices: 1,
+    maxSeconds: 60,
+  });
+  const cpuMaxSlices = kvStore.get(`${prefix}cpu_s2`);
+  assert.equal(cpuMaxSlices.status, 'completed');
+  assert.equal(cpuMaxSlices.stoppedByCap, true);
+  assert.equal(cpuMaxSlices.stopReason, 'max-slices');
+
+  // cpu-sync
+  await worker({ action: 'cpu-sync', prefix, resultKey: 'cpu_sync', iterations: 10_000 });
+  const cpuSync = kvStore.get(`${prefix}cpu_sync`);
+  assert.equal(cpuSync.status, 'completed');
+  assert.equal(cpuSync.iterations, 10_000);
+  assert.ok(Number.isInteger(cpuSync.checksum));
+
+  // wall-clock: fails over from bad host -> good host, records modeUsed + calls in every heartbeat
+  kvWrites.length = 0;
+  fetchCalls.length = 0;
+  await worker({
+    action: 'wall-clock',
+    prefix,
+    resultKey: 'wc_fetch',
+    targetSeconds: 2,
+    delayHosts: ['https://bad.example', 'https://good.example'],
+  });
+  assert.ok(kvWrites.length >= 3);
+  for (const w of kvWrites) {
+    assert.ok('modeUsed' in w.value, 'wall-clock heartbeat must record modeUsed');
+    assert.ok(Number.isInteger(w.value.calls), 'wall-clock heartbeat must record calls');
+  }
+  const wcFetch = kvStore.get(`${prefix}wc_fetch`);
+  assert.equal(wcFetch.status, 'completed');
+  assert.equal(wcFetch.modeUsed, 'fetch-delay');
+  assert.equal(wcFetch.host, 'https://good.example');
+  assert.match(wcFetch.fallbackReason, /HTTP 503/);
+  assert.equal(wcFetch.calls, 3); // 1 failed bad.example + 2 good.example delays
+  assert.equal(wcFetch.stoppedByCap, true);
+
+  // wall-clock: all fetch hosts fail -> falls back to sdk-io and records modeUsed + calls
+  kvWrites.length = 0;
+  await worker({
+    action: 'wall-clock',
+    prefix,
+    resultKey: 'wc_fallback',
+    targetSeconds: 2,
+    delayHosts: ['https://throw.example'],
+  });
+  const wcFallback = kvStore.get(`${prefix}wc_fallback`);
+  assert.equal(wcFallback.status, 'completed');
+  assert.equal(wcFallback.modeUsed, 'sdk-io');
+  assert.equal(wcFallback.host, null);
+  assert.match(wcFallback.fallbackReason, /ECONNRESET/);
+  assert.ok(wcFallback.calls >= 3);
+
+  // wall-clock: frozen clock terminates cleanly via clock-frozen guard instead of hanging
+  const frozenWorker = await loadProbeWorker(
+    { kv: mockKv, db: { async get() { return { ok: 1 }; } } },
+    { nowFn: () => 1_700_000_000_000 },
+  );
+  await frozenWorker({
+    action: 'wall-clock',
+    prefix,
+    resultKey: 'wc_frozen',
+    targetSeconds: 10,
+    forceMode: 'sdk-io',
+  });
+  const wcFrozen = kvStore.get(`${prefix}wc_frozen`);
+  assert.equal(wcFrozen.status, 'completed');
+  assert.equal(wcFrozen.modeUsed, 'sdk-io');
+  assert.equal(wcFrozen.stoppedByCap, true);
+  assert.equal(wcFrozen.stopReason, 'clock-frozen');
+
+  // memory: heap and arrayBuffer
+  await worker({ action: 'memory', prefix, resultKey: 'mem_heap', memKind: 'heap', mib: 1 });
+  assert.equal(kvStore.get(`${prefix}mem_heap`).status, 'completed');
+  assert.ok(kvStore.get(`${prefix}mem_heap`).verifiedPages > 0);
+
+  await worker({ action: 'memory', prefix, resultKey: 'mem_ab', memKind: 'arrayBuffer', mib: 1 });
+  const memAb = kvStore.get(`${prefix}mem_ab`);
+  assert.equal(memAb.status, 'completed');
+  assert.equal(memAb.verifiedPages, 256);
+  assert.equal(memAb.checksum, 0xa5 * 2);
+
+  // ipc: db-all and kv-get-many
+  await worker({ action: 'ipc', prefix, resultKey: 'ipc_db', ipcKind: 'db-all', count: 3, cellBytes: 1024 });
+  const ipcDb = kvStore.get(`${prefix}ipc_db`);
+  assert.equal(ipcDb.status, 'completed');
+  assert.equal(ipcDb.ok, true);
+  assert.equal(ipcDb.returned, 3);
+  assert.equal(ipcDb.totalBytes, 3072);
+
+  kvStore.set(`${prefix}p_0`, 'aaaa');
+  kvStore.set(`${prefix}p_1`, 'bbbb');
+  await worker({ action: 'ipc', prefix, resultKey: 'ipc_kv', ipcKind: 'kv-get-many', count: 2, keyPrefix: 'p_' });
+  const ipcKv = kvStore.get(`${prefix}ipc_kv`);
+  assert.equal(ipcKv.status, 'completed');
+  assert.equal(ipcKv.ok, true);
+  assert.equal(ipcKv.returned, 2);
+  assert.equal(ipcKv.totalBytes, 12); // JSON.stringify('aaaa').length === 6 each
+
+  // ipc error capture path
+  const errWorker = await loadProbeWorker(
+    { kv: mockKv, db: { async all() { throw makeSdkError('DbError', 'LIMIT_EXCEEDED', 'IPC too large', { 0: 'bad' }); } } },
+    { nowFn: () => fakeNow },
+  );
+  await errWorker({ action: 'ipc', prefix, resultKey: 'ipc_err', ipcKind: 'db-all', count: 2, cellBytes: 1024 });
+  const ipcErr = kvStore.get(`${prefix}ipc_err`);
+  assert.equal(ipcErr.status, 'error');
+  assert.equal(ipcErr.ok, false);
+  assert.equal(ipcErr.error.parameters.k_0, 'bad');
+
+  // concurrency-slot
+  await worker({ action: 'concurrency-slot', prefix, resultKey: 'conc_0', slot: 0, targetMs: 1_000 });
+  const conc = kvStore.get(`${prefix}conc_0`);
+  assert.equal(conc.status, 'completed');
+  assert.equal(conc.slot, 0);
+  assert.ok(conc.calls >= 2);
+  assert.ok(conc.elapsedMs >= 1_000);
+});
+
+test('buffer-limit discoverBuffers probes Wasm 4 KiB physicalCommit, separates CPU timer from memory limit, and bounds fill <= 4096 pages', async () => {
+  const okRpc = (value, extra = {}) => ({ ok: true, httpStatus: 200, serverMs: 25, value, error: null, ...extra });
+  const errRpc = (error, extra = {}) => ({ ok: false, httpStatus: 400, serverMs: 50, value: null, error, errorType: 'CODE_RUN_FAILED', ...extra });
+
+  // Case A: Virtual reservation reaches 4 GiB (65536 pages), physicalCommit hits memory limit at 2033 pages -> binary searches to 2032/2033 + fill confirmation
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'tg-buf-wasm-mem-'));
+    const wasmCalls = [];
+    try {
+      const report = await discoverBuffers({
+        reportsDir: dir,
+        probeAppId: async () => 'app1',
+        log: () => {},
+        granularityBytes: 1024 * 1024,
+        requestProbe: async (input) => {
+          if (input.kind === 'binary') {
+            return input.bytes <= 64 * 1024 * 1024
+              ? okRpc({ totalBytes: input.bytes, count: 1 })
+              : errRpc('Terminated: Memory limit exceeded');
+          }
+          if (input.kind === 'wasm-memory') {
+            wasmCalls.push(input);
+            if (input.touch === 'edges') {
+              return okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: 0 });
+            }
+            // Both touch: 'pages' and touch: 'fill' fail above 2032 pages with Memory limit exceeded
+            return input.pages <= 2032
+              ? okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: input.pages * 16 })
+              : errRpc('Terminated: Memory limit exceeded');
+          }
+          throw new Error(`Unexpected input: ${JSON.stringify(input)}`);
+        },
+      });
+
+      const saved = JSON.parse(await readFile(join(dir, 'buffer-limits.json'), 'utf8'));
+      assert.equal(saved.wasmMemory.largestPassingPages, 65536);
+      assert.equal(saved.wasmMemory.smallestFailingPages, null);
+      assert.equal(saved.wasmMemory.physicalCommit.strideBytes, 4096);
+      assert.equal(saved.wasmMemory.physicalCommit.largestPassingPages, 2032);
+      assert.equal(saved.wasmMemory.physicalCommit.smallestFailingPages, 2033);
+      assert.equal(saved.wasmMemory.physicalCommit.limitConfirmed, true);
+      assert.equal(saved.wasmMemory.physicalCommit.stoppedByCpuTimer, false);
+      assert.equal(saved.wasmMemory.physicalCommit.failureClass, 'memory_limit');
+      assert.equal(saved.wasmMemory.fillAtLow.pages, 2032);
+      assert.equal(saved.wasmMemory.fillAtLow.ok, true);
+      assert.equal(saved.wasmMemory.fillAtHigh.pages, 2033);
+      assert.equal(saved.wasmMemory.fillAtHigh.ok, false);
+      assert.ok(wasmCalls.some(c => c.touch === 'pages' && c.strideBytes === 4096));
+      assert.deepEqual(report.wasmMemory.physicalCommit, saved.wasmMemory.physicalCommit);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Case B: physicalCommit hits CPU timer exceeded at 8192 pages -> stops without binary search, limitConfirmed: false, fill capped <= 4096
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'tg-buf-wasm-cpu-'));
+    const commitPagesTested = [];
+    try {
+      const report = await discoverBuffers({
+        reportsDir: dir,
+        probeAppId: async () => 'app1',
+        log: () => {},
+        granularityBytes: 1024 * 1024,
+        requestProbe: async (input) => {
+          if (input.kind === 'binary') {
+            return input.bytes <= 64 * 1024 * 1024
+              ? okRpc({ totalBytes: input.bytes, count: 1 })
+              : errRpc('Terminated: Memory limit exceeded');
+          }
+          if (input.kind === 'wasm-memory') {
+            if (input.touch === 'edges') {
+              return okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: 0 });
+            }
+            if (input.touch === 'pages') {
+              commitPagesTested.push(input.pages);
+              if (input.pages >= 8192) return errRpc('Terminated: CPU timer exceeded', { serverMs: 1005 });
+              return okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: input.pages * 16 });
+            }
+            if (input.touch === 'fill') {
+              assert.ok(input.pages <= 4096, `fill confirmation must stay <= 4096 pages, got ${input.pages}`);
+              return okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: input.pages * 16 });
+            }
+          }
+          throw new Error(`Unexpected input: ${JSON.stringify(input)}`);
+        },
+      });
+
+      assert.equal(report.wasmMemory.physicalCommit.largestPassingPages, 4096);
+      assert.equal(report.wasmMemory.physicalCommit.smallestFailingPages, 8192);
+      assert.equal(report.wasmMemory.physicalCommit.limitConfirmed, false);
+      assert.equal(report.wasmMemory.physicalCommit.stoppedByCpuTimer, true);
+      assert.equal(report.wasmMemory.physicalCommit.failureClass, 'cpu_timer_exceeded');
+      assert.deepEqual(commitPagesTested, [1024, 2048, 3072, 4096, 8192]);
+      assert.equal(report.wasmMemory.fillAtLow.pages, 4096);
+      assert.equal(report.wasmMemory.fillAtLow.ok, true);
+      assert.equal(report.wasmMemory.fillAtHigh, null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Case C: physicalCommit fails below 1024 pages (at 501) -> descends [512, 256] and binary searches to exact 500/501
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'tg-buf-wasm-low-'));
+    try {
+      const report = await discoverBuffers({
+        reportsDir: dir,
+        probeAppId: async () => 'app1',
+        log: () => {},
+        granularityBytes: 1024 * 1024,
+        requestProbe: async (input) => {
+          if (input.kind === 'binary') {
+            return input.bytes <= 32 * 1024 * 1024
+              ? okRpc({ totalBytes: input.bytes, count: 1 })
+              : errRpc('Terminated: Memory limit exceeded');
+          }
+          if (input.kind === 'wasm-memory') {
+            if (input.touch === 'edges') {
+              return okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: 0 });
+            }
+            return input.pages <= 500
+              ? okRpc({ ok: true, available: true, actualByteLength: input.pages * 65_536, verifiedPages: input.pages * 16 })
+              : errRpc('Terminated: Memory limit exceeded');
+          }
+          throw new Error(`Unexpected input: ${JSON.stringify(input)}`);
+        },
+      });
+      assert.equal(report.wasmMemory.physicalCommit.largestPassingPages, 500);
+      assert.equal(report.wasmMemory.physicalCommit.smallestFailingPages, 501);
+      assert.equal(report.wasmMemory.physicalCommit.limitConfirmed, true);
+      assert.equal(report.wasmMemory.fillAtLow.pages, 500);
+      assert.equal(report.wasmMemory.fillAtHigh.pages, 501);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 });

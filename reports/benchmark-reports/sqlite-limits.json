@@ -1,0 +1,255 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T10:22:39.735Z",
+  "appId": "app8879561365",
+  "mode": "full",
+  "accounting": {
+    "startedAt": 1798538902833,
+    "endedAt": 1798538902863,
+    "elapsedMs": 30,
+    "clockAdvanced": true,
+    "clockFrozenAcrossAwait": false,
+    "kind": "sql-accounting",
+    "tableCount": 9,
+    "indexCount": 15,
+    "probeTables": [],
+    "totalRows": 0,
+    "totalApproxDataBytes": 0,
+    "allExact": true,
+    "stoppedByTimeBudget": false,
+    "stoppedByFrozenClock": false,
+    "tables": [
+      {
+        "name": "booking_date_state",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "booking_runs",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "booking_stage_outbox",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "booking_topics",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "libraries",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "probe_atomic_scratch",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "probe_reports",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "probe_task_events",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      },
+      {
+        "name": "settings",
+        "rows": 0,
+        "approxDataBytes": 0,
+        "exact": true,
+        "columnSource": "empty",
+        "error": null
+      }
+    ],
+    "ok": true
+  },
+  "variables": {
+    "largestPassingCount": 4095,
+    "smallestFailingCount": 4096,
+    "limitConfirmed": true,
+    "error": {
+      "name": "Error",
+      "message": "Run error",
+      "type": null,
+      "description": null,
+      "parameters": null
+    }
+  },
+  "allBytes": {
+    "cellBytes": 65536,
+    "largestPassingRows": 31,
+    "largestPassingBytes": 2031616,
+    "smallestFailingRows": 32,
+    "smallestFailingApproxBytes": 2097152,
+    "limitConfirmed": true,
+    "wallTimerExceeded": true,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0014092922211,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0014092922211,
+          "log": []
+        }
+      }
+    },
+    "textCheck": {
+      "atRows": 31,
+      "passOk": true,
+      "passBytes": 2031616,
+      "atFailRows": 32,
+      "failOk": false,
+      "failError": {
+        "message": "Terminated: Wall timer exceeded",
+        "type": "CODE_RUN_FAILED",
+        "code": 400,
+        "httpStatus": 400,
+        "parameters": {
+          "time": 3.0017957687378,
+          "log": []
+        },
+        "rawEnvelope": {
+          "ok": false,
+          "description": "Terminated: Wall timer exceeded",
+          "error_code": 400,
+          "error_type": "CODE_RUN_FAILED",
+          "parameters": {
+            "time": 3.0017957687378,
+            "log": []
+          }
+        }
+      }
+    }
+  },
+  "allRows": {
+    "largestPassingRows": 25000,
+    "smallestFailingRows": 25625,
+    "limitConfirmed": true,
+    "error": {
+      "name": "Error",
+      "message": "Sqlite query rows_read limit exceeded",
+      "type": null,
+      "description": null,
+      "parameters": null
+    }
+  },
+  "cellSizeExpr": {
+    "blob": {
+      "largestPassingBytes": 133169152,
+      "smallestFailingBytes": 134217728,
+      "limitConfirmed": true,
+      "error": {
+        "name": "Error",
+        "message": "Sqlite query memory limit exceeded",
+        "type": null,
+        "description": null,
+        "parameters": null
+      }
+    },
+    "text": {
+      "largestPassingBytes": 89128960,
+      "smallestFailingBytes": 90177536,
+      "limitConfirmed": true,
+      "error": {
+        "name": "Error",
+        "message": "Sqlite query memory limit exceeded",
+        "type": null,
+        "description": null,
+        "parameters": null
+      }
+    }
+  },
+  "cellSizeTable": {
+    "blob": {
+      "largestPassingBytes": 65011712,
+      "smallestFailingBytes": 66060288,
+      "limitConfirmed": true,
+      "error": {
+        "name": "Error",
+        "message": "Sqlite query memory limit exceeded",
+        "type": null,
+        "description": null,
+        "parameters": null
+      }
+    },
+    "text": {
+      "largestPassingBytes": 52428800,
+      "smallestFailingBytes": 53477376,
+      "limitConfirmed": true,
+      "error": {
+        "name": "Error",
+        "message": "Sqlite query memory limit exceeded",
+        "type": null,
+        "description": null,
+        "parameters": null
+      }
+    }
+  },
+  "quota": {
+    "maximumPayloadBytes": 133038080,
+    "storedMiB": 126.875,
+    "smallestRejectedAppendBytes": 65536,
+    "firstFailure": {
+      "message": "Uncaught exception: Error: Sqlite query failed (commit) [13] database or disk is full",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 0.030075550079346,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Uncaught exception: Error: Sqlite query failed (commit) [13] database or disk is full",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 0.030075550079346,
+          "log": []
+        }
+      }
+    },
+    "cleaned": true
+  }
+}

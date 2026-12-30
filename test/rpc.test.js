@@ -299,3 +299,210 @@ test('RPC supports customSource and redactLargePayloads with compact probes.json
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('RPC supports requestGetState, requestBatchDeploy, requestPrepareStatic, and requestUploadStaticBlob with compact logs, redaction, and 429 retry', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tg-probe-manage-'));
+  const fakeToken = 'app44:super_secret_manage_token';
+  const requests = [];
+  let blobAttempts = 0;
+  let deployAttempts = 0;
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => {
+      const buf = Buffer.concat(chunks);
+      requests.push({
+        method: request.method,
+        url: request.url,
+        contentType: request.headers['content-type'],
+        contentLength: request.headers['content-length'],
+        auth: request.headers.authorization,
+        bodyBytes: buf.byteLength,
+        bodyText: request.headers['content-type'] === 'application/json' && buf.byteLength > 0 ? buf.toString('utf8') : null,
+        bodyHex: request.headers['content-type'] === 'application/octet-stream' ? buf.toString('hex') : null,
+      });
+      response.setHeader('Content-Type', 'application/json');
+      response.setHeader('Connection', 'close');
+
+      if (request.url === '/app44/manage/get') {
+        response.end(JSON.stringify({
+          ok: true,
+          result: {
+            revision: 7,
+            canonical_modules: {
+              'tasks/existing': `// ${'a'.repeat(12_000)} ${fakeToken}`,
+              'handlers/message': 'export default function() {}',
+            },
+            static: { hash: 'bundle_old', url: 'https://app44.tgcloud.ai/', manifest: { 'index.html': { hash: 'abc', size: 100 } } },
+            schedules: { nightly: { task: 'existing', cron: '0 0 * * *' } },
+          },
+        }));
+        return;
+      }
+
+      if (request.url === '/app44/manage/deploy') {
+        deployAttempts++;
+        if (deployAttempts === 1) {
+          response.writeHead(429);
+          response.end(JSON.stringify({ ok: false, error_type: 'RATE_LIMITED', parameters: { retry_after: 0 } }));
+          return;
+        }
+        response.end(JSON.stringify({
+          ok: true,
+          result: {
+            revision: 8,
+            canonical_modules: {
+              'tasks/probeWorker': `// deployed ${'b'.repeat(12_000)} ${fakeToken}`,
+            },
+            schedules: { probe_sched: { task: 'probeWorker', cron: '*/5 * * * *' } },
+            db_changes: [],
+          },
+        }));
+        return;
+      }
+
+      if (request.url === '/app44/manage/static/prepare') {
+        response.end(JSON.stringify({
+          ok: true,
+          result: {
+            hash: 'bundle_hash_1234',
+            missing: Array.from({ length: 40 }, (_, i) => `${i.toString(16).padStart(64, '0')}`),
+            expires_at: 1_800_000_000,
+            leaked: fakeToken,
+          },
+        }));
+        return;
+      }
+
+      if (request.url.startsWith('/app44/manage/static/blob/')) {
+        blobAttempts++;
+        if (blobAttempts === 1) {
+          response.writeHead(429);
+          response.end(JSON.stringify({ ok: false, error_type: 'RATE_LIMITED', parameters: { retry_after: 0 } }));
+          return;
+        }
+        response.end(JSON.stringify({ ok: true, result: { stored: true, echo: fakeToken } }));
+        return;
+      }
+
+      response.writeHead(404);
+      response.end(JSON.stringify({ ok: false, description: 'Not found' }));
+    });
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const rpcUrl = new URL('../experiments/rpc.mjs', import.meta.url).href;
+    const validHash = 'a'.repeat(64);
+    const script = `
+      import assert from 'node:assert/strict';
+      import {
+        requestGetState,
+        requestBatchDeploy,
+        requestPrepareStatic,
+        requestUploadStaticBlob,
+      } from ${JSON.stringify(rpcUrl)};
+
+      await assert.rejects(() => requestUploadStaticBlob('../bad', 'bundle_1', Buffer.from([1, 2])), /Invalid static blob hash/);
+      await assert.rejects(() => requestUploadStaticBlob(${JSON.stringify(validHash)}, 'bad bundle!', Buffer.from([1, 2])), /Invalid static bundle hash/);
+
+      const state = await requestGetState();
+      const bigSource = 'export default async function() { /* ' + 'x'.repeat(15_000) + ' */ }';
+      const deployed = await requestBatchDeploy({
+        expected_revision: 7,
+        manifest: ['tasks/probeWorker'],
+        changed_sources: { 'tasks/probeWorker': bigSource },
+        schedules: { probe_sched: { task: 'probeWorker', cron: '*/5 * * * *' } },
+      });
+      const manifest = {};
+      for (let i = 0; i < 40; i++) {
+        manifest['assets/f' + i + '.bin'] = { hash: i.toString(16).padStart(64, '0'), size: 1024 };
+      }
+      const prepared = await requestPrepareStatic(manifest, { spa: true });
+      const rawBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
+      const uploaded = await requestUploadStaticBlob(${JSON.stringify(validHash)}, 'bundle_hash_1234', rawBytes);
+      const staticOnlyDeploy = await requestBatchDeploy({ static: { hash: false } });
+
+      console.log(JSON.stringify({ state, deployed, prepared, uploaded, staticOnlyDeploy }));
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: directory,
+      env: {
+        ...process.env,
+        TGCLOUD_TOKEN: fakeToken,
+        TGCLOUD_BETA: '0',
+        TG_CLOUD_API_URL: `http://127.0.0.1:${server.address().port}`,
+      },
+    });
+
+    assert.equal(stdout.includes(fakeToken), false, 'stdout must never contain token');
+    const probesText = await readFile(join(directory, 'reports/probes.jsonl'), 'utf8');
+    assert.equal(probesText.includes(fakeToken), false, 'probes.jsonl must never contain token');
+    // probes.jsonl must stay compact despite 12-15 KiB sources and 40-file static manifests
+    assert.ok(probesText.length < 4500, `Expected compact probes.jsonl (<4500 bytes), got ${probesText.length}`);
+
+    const parsed = JSON.parse(stdout.trim().split('\n').pop());
+    // requestGetState returns full redacted state while logging compact summary
+    assert.equal(parsed.state.ok, true);
+    assert.equal(parsed.state.value.revision, 7);
+    assert.match(parsed.state.value.canonical_modules['tasks/existing'], /\[REDACTED\]/);
+
+    // requestBatchDeploy retried on 429 and returned full redacted result
+    assert.equal(deployAttempts, 3);
+    assert.equal(parsed.deployed.ok, true);
+    assert.equal(parsed.deployed.rateLimitedRetries, 1);
+    assert.equal(parsed.deployed.value.revision, 8);
+    assert.match(parsed.deployed.value.canonical_modules['tasks/probeWorker'], /\[REDACTED\]/);
+
+    // Omitted sections in requestBatchDeploy are not sent in the JSON body
+    const deployReqs = requests.filter(r => r.url === '/app44/manage/deploy');
+    const staticOnlyBody = JSON.parse(deployReqs[deployReqs.length - 1].bodyText);
+    assert.deepEqual(staticOnlyBody, { static: { hash: false } });
+    assert.equal(parsed.staticOnlyDeploy.ok, true);
+
+    // requestPrepareStatic returned full 40 missing hashes while logging compact counts
+    assert.equal(parsed.prepared.ok, true);
+    assert.equal(parsed.prepared.value.hash, 'bundle_hash_1234');
+    assert.equal(parsed.prepared.value.missing.length, 40);
+    assert.equal(parsed.prepared.value.leaked, '[REDACTED]');
+
+    // requestUploadStaticBlob used PUT, octet-stream, exact Content-Length, retried 429, and redacted response
+    assert.equal(blobAttempts, 2);
+    assert.equal(parsed.uploaded.ok, true);
+    assert.equal(parsed.uploaded.rateLimitedRetries, 1);
+    assert.equal(parsed.uploaded.value.stored, true);
+    assert.equal(parsed.uploaded.value.echo, '[REDACTED]');
+
+    const blobReqs = requests.filter(r => r.url.startsWith('/app44/manage/static/blob/'));
+    assert.equal(blobReqs.length, 2);
+    assert.equal(blobReqs[0].method, 'PUT');
+    assert.equal(blobReqs[0].url, `/app44/manage/static/blob/${validHash}?bundle=bundle_hash_1234`);
+    assert.equal(blobReqs[0].contentType, 'application/octet-stream');
+    assert.equal(blobReqs[0].contentLength, '6');
+    assert.equal(blobReqs[0].bodyHex, 'deadbeef0102');
+
+    // Verify compact shapes stored in probes.jsonl
+    const lines = probesText.trim().split('\n').map(l => JSON.parse(l));
+    const getLog = lines.find(l => l.endpoint === '/manage/get');
+    assert.equal(getLog.value.canonicalModuleCount, 2);
+    assert.equal(getLog.value.scheduleCount, 1);
+    assert.equal(getLog.value.static.fileCount, 1);
+
+    const deployLog = lines.find(l => l.endpoint === '/manage/deploy' && l.ok);
+    assert.equal(deployLog.input.manifestCount, 1);
+    assert.equal(deployLog.input.changedSourcesCount, 1);
+    assert.ok(deployLog.input.changedSourcesBytes > 15_000);
+    assert.equal(deployLog.value.canonicalModuleCount, 1);
+
+    const prepLog = lines.find(l => l.endpoint === '/manage/static/prepare');
+    assert.equal(prepLog.input.fileCount, 40);
+    assert.equal(prepLog.input.totalBytes, 40 * 1024);
+    assert.equal(prepLog.value.missingCount, 40);
+
+    const blobLog = lines.find(l => l.endpoint === '/manage/static/blob' && l.ok);
+    assert.equal(blobLog.input.sizeBytes, 6);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

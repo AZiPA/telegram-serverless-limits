@@ -1,0 +1,288 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T10:08:15.427Z",
+  "appId": "app8879561365",
+  "arrayBuffer": {
+    "edges": {
+      "touch": "edges",
+      "granularityBytes": 65536,
+      "largestPassingBytes": 133562368,
+      "smallestFailingBytes": 133627904,
+      "limitConfirmed": true,
+      "lastPassingServerMs": 8.495569229126001,
+      "error": {
+        "message": "Terminated: Memory limit exceeded",
+        "type": "CODE_RUN_FAILED",
+        "httpStatus": 400,
+        "serverMs": 8.7747573852539,
+        "parameters": {
+          "time": 0.0087747573852539,
+          "log": [
+            {
+              "_": "log",
+              "t": -0.0043255742129986,
+              "m": "binary:allocate { totalBytes: 133627904, chunkBytes: 133627904, touch: 'edges' }",
+              "o": "capacityProbe:1089"
+            }
+          ]
+        }
+      },
+      "chunked1MiB": {
+        "atLow": {
+          "bytes": 133562368,
+          "ok": false,
+          "serverMs": 12.512683868408,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 12.512683868408,
+            "parameters": {
+              "time": 0.012512683868408,
+              "log": [
+                {
+                  "_": "log",
+                  "t": -0.0056356443747063,
+                  "m": "binary:allocate { totalBytes: 133562368, chunkBytes: 1048576, touch: 'edges' }",
+                  "o": "capacityProbe:1089"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0056356443747063,
+                  "m": "binary:allocated 133562368",
+                  "o": "capacityProbe:1099"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0056356443747063,
+                  "m": "binary:touched edges",
+                  "o": "capacityProbe:1130"
+                }
+              ]
+            }
+          }
+        },
+        "atHigh": {
+          "bytes": 133627904,
+          "ok": false,
+          "serverMs": 8.746862411498999,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 8.746862411498999,
+            "parameters": {
+              "time": 0.008746862411499,
+              "log": [
+                {
+                  "_": "log",
+                  "t": -0.003999827633379,
+                  "m": "binary:allocate { totalBytes: 133627904, chunkBytes: 1048576, touch: 'edges' }",
+                  "o": "capacityProbe:1089"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "minimalRuntime": {
+        "atLow": {
+          "bytes": 133562368,
+          "ok": true,
+          "serverMs": 144.54174041747999,
+          "error": null
+        },
+        "atHigh": {
+          "bytes": 133627904,
+          "ok": false,
+          "serverMs": 147.43995666504,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 147.43995666504,
+            "parameters": {
+              "time": 0.14743995666504,
+              "log": []
+            }
+          }
+        }
+      }
+    },
+    "fill": {
+      "touch": "fill",
+      "granularityBytes": 65536,
+      "largestPassingBytes": 133496832,
+      "smallestFailingBytes": 133562368,
+      "limitConfirmed": true,
+      "lastPassingServerMs": 64.85104560852099,
+      "error": {
+        "message": "Terminated: Memory limit exceeded",
+        "type": "CODE_RUN_FAILED",
+        "httpStatus": 400,
+        "serverMs": 75.853109359741,
+        "parameters": {
+          "time": 0.075853109359741,
+          "log": [
+            {
+              "_": "log",
+              "t": -0.0035913838437409,
+              "m": "binary:allocate { totalBytes: 133562368, chunkBytes: 133562368, touch: 'fill' }",
+              "o": "capacityProbe:1089"
+            },
+            {
+              "_": "log",
+              "t": -0.0035913838437409,
+              "m": "binary:allocated 133562368",
+              "o": "capacityProbe:1099"
+            },
+            {
+              "_": "log",
+              "t": -0.0035913838437409,
+              "m": "binary:touched fill",
+              "o": "capacityProbe:1130"
+            }
+          ]
+        }
+      },
+      "chunked1MiB": {
+        "atLow": {
+          "bytes": 133496832,
+          "ok": false,
+          "serverMs": 72.63374328613301,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 72.63374328613301,
+            "parameters": {
+              "time": 0.072633743286133,
+              "log": [
+                {
+                  "_": "log",
+                  "t": -0.0051670825341716,
+                  "m": "binary:allocate { totalBytes: 133496832, chunkBytes: 1048576, touch: 'fill' }",
+                  "o": "capacityProbe:1089"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0051670825341716,
+                  "m": "binary:allocated 133496832",
+                  "o": "capacityProbe:1099"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0051670825341716,
+                  "m": "binary:touched fill",
+                  "o": "capacityProbe:1130"
+                }
+              ]
+            }
+          }
+        },
+        "atHigh": {
+          "bytes": 133562368,
+          "ok": false,
+          "serverMs": 94.04182434082,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 94.04182434082,
+            "parameters": {
+              "time": 0.09404182434082,
+              "log": [
+                {
+                  "_": "log",
+                  "t": -0.0054296277085086,
+                  "m": "binary:allocate { totalBytes: 133562368, chunkBytes: 1048576, touch: 'fill' }",
+                  "o": "capacityProbe:1089"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0054296277085086,
+                  "m": "binary:allocated 133562368",
+                  "o": "capacityProbe:1099"
+                },
+                {
+                  "_": "log",
+                  "t": -0.0054296277085086,
+                  "m": "binary:touched fill",
+                  "o": "capacityProbe:1130"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "minimalRuntime": {
+        "atLow": {
+          "bytes": 133496832,
+          "ok": false,
+          "serverMs": 59.000015258789,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 59.000015258789,
+            "parameters": {
+              "time": 0.059000015258789,
+              "log": []
+            }
+          }
+        },
+        "atHigh": {
+          "bytes": 133562368,
+          "ok": false,
+          "serverMs": 49.124002456664996,
+          "error": {
+            "message": "Terminated: Memory limit exceeded",
+            "type": "CODE_RUN_FAILED",
+            "httpStatus": 400,
+            "serverMs": 49.124002456664996,
+            "parameters": {
+              "time": 0.049124002456665,
+              "log": []
+            }
+          }
+        }
+      }
+    }
+  },
+  "wasmMemory": {
+    "available": true,
+    "pageBytes": 65536,
+    "largestPassingPages": 65536,
+    "largestPassingBytes": 4294967296,
+    "smallestFailingPages": null,
+    "smallestFailingBytes": null,
+    "limitConfirmed": false,
+    "error": null,
+    "fillAtLow": {
+      "pages": 65536,
+      "bytes": 4294967296,
+      "ok": false,
+      "verifiedPages": 0,
+      "serverMs": 1034.6741676330998,
+      "error": {
+        "message": "Terminated: CPU timer exceeded",
+        "type": "CODE_RUN_FAILED",
+        "httpStatus": 400,
+        "serverMs": 1034.6741676330998,
+        "parameters": {
+          "time": 1.0346741676331,
+          "log": []
+        }
+      }
+    },
+    "fillAtHigh": null,
+    "growAtLow": {
+      "pages": 65536,
+      "bytes": 4294967296,
+      "ok": true,
+      "serverMs": 9.1238021850586,
+      "error": null
+    },
+    "growAtHigh": null
+  }
+}

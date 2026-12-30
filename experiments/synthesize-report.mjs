@@ -87,6 +87,114 @@ function formatBytesHuman(bytes) {
   return `${bytes.toLocaleString()} B`;
 }
 
+function normalizeHumanBytes(str) {
+  return String(str)
+    .replace(/(\.\d*?[1-9])0+(?=\s)/, '$1')
+    .replace(/\.0+(?=\s)/, '');
+}
+
+function formatBytePair(passBytes, failBytes, { passFallback = 'N/A', failFallback = 'N/A' } = {}) {
+  const passFinite = Number.isFinite(passBytes);
+  const failFinite = Number.isFinite(failBytes);
+  if (!passFinite || !failFinite) {
+    return {
+      pass: passFinite ? formatBytesHuman(passBytes) : passFallback,
+      fail: failFinite ? formatBytesHuman(failBytes) : failFallback,
+      promoted: false,
+      unit: null,
+    };
+  }
+
+  const hPass = formatBytesHuman(passBytes);
+  const hFail = formatBytesHuman(failBytes);
+  if (passBytes === failBytes || normalizeHumanBytes(hPass) !== normalizeHumanBytes(hFail)) {
+    return { pass: hPass, fail: hFail, promoted: false, unit: null };
+  }
+
+  if (passBytes >= GiB && failBytes >= GiB && passBytes % MiB === 0 && failBytes % MiB === 0) {
+    return {
+      pass: `${formatNumber(passBytes / MiB)} MiB`,
+      fail: `${formatNumber(failBytes / MiB)} MiB`,
+      promoted: true,
+      unit: 'MiB',
+    };
+  }
+  if (passBytes % KiB === 0 && failBytes % KiB === 0) {
+    return {
+      pass: `${formatNumber(passBytes / KiB)} KiB`,
+      fail: `${formatNumber(failBytes / KiB)} KiB`,
+      promoted: true,
+      unit: 'KiB',
+    };
+  }
+  return {
+    pass: `${formatNumber(passBytes)} B`,
+    fail: `${formatNumber(failBytes)} B`,
+    promoted: true,
+    unit: 'B',
+  };
+}
+
+function isExactBytesLabel(label) {
+  return typeof label === 'string' && /^[\d,]+ B$/.test(label);
+}
+
+function formatDetailBytes(bytes, label) {
+  if (!Number.isFinite(bytes)) return `**${label}**`;
+  if (isExactBytesLabel(label)) return `**${label}**`;
+  return `**${label}** (${formatNumber(bytes)} bytes)`;
+}
+
+function formatBytesInline(bytes, label) {
+  if (!Number.isFinite(bytes)) return String(label);
+  if (isExactBytesLabel(label)) return label;
+  return `${label}, ${formatNumber(bytes)} bytes`;
+}
+
+function formatStrideLabel(strideBytes) {
+  const bytes = Number.isFinite(strideBytes) && strideBytes > 0 ? strideBytes : 4096;
+  if (bytes % MiB === 0) return `${formatNumber(bytes / MiB)} MiB`;
+  if (bytes % KiB === 0) return `${formatNumber(bytes / KiB)} KiB`;
+  return `${formatNumber(bytes)} B`;
+}
+
+function formatHttpStatusCounts(counts) {
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return '';
+  const parts = [];
+  for (const [rawKey, rawVal] of Object.entries(counts)) {
+    const count = Number(rawVal);
+    if (!Number.isFinite(count)) continue;
+    const key = String(rawKey).trim();
+    if (!key) continue;
+    const httpMatch = /^http_(\d+)$/i.exec(key);
+    let label;
+    if (httpMatch) {
+      label = `HTTP ${httpMatch[1]}`;
+    } else if (/^\d+$/.test(key)) {
+      label = `HTTP ${key}`;
+    } else {
+      label = key.replace(/_/g, ' ');
+    }
+    parts.push(`${label}: ${formatNumber(count)}`);
+  }
+  return parts.join(', ');
+}
+
+function formatMsOrSec(ms) {
+  if (!Number.isFinite(ms)) return 'N/A';
+  if (ms >= 1000) return `${formatFixed(ms / 1000, 1)} s`;
+  return `${formatFixed(ms, 1)} ms`;
+}
+
+function formatMsWindow(lowMs, highMs) {
+  const hasLow = Number.isFinite(lowMs);
+  const hasHigh = Number.isFinite(highMs);
+  if (hasLow && hasHigh) return `~${formatMsOrSec(lowMs)}–${formatMsOrSec(highMs)}`;
+  if (hasHigh) return `≤ ${formatMsOrSec(highMs)}`;
+  if (hasLow) return `≥ ${formatMsOrSec(lowMs)}`;
+  return 'N/A';
+}
+
 function dedupeProbeRecords(records) {
   const seen = new Set();
   const out = [];
@@ -121,11 +229,18 @@ function formatErrorText(err, fallback = 'unknown') {
   if (err == null) return fallback;
   if (typeof err === 'string') return err || fallback;
   if (typeof err === 'object') {
-    const type = typeof err.type === 'string' && err.type ? err.type : null;
+    if (err.error && typeof err.error === 'object' && !err.type && !err.errorType && !err.message && !err.description) {
+      return formatErrorText(err.error, fallback);
+    }
+    const type = (typeof err.type === 'string' && err.type)
+      ? err.type
+      : ((typeof err.errorType === 'string' && err.errorType) ? err.errorType : null);
     const rawDesc = typeof err.description === 'string' && err.description ? err.description : null;
     const rawMsg = typeof err.message === 'string' && err.message ? err.message : null;
+    const rawErr = typeof err.error === 'string' && err.error ? err.error : null;
     const name = typeof err.name === 'string' && err.name ? err.name : null;
-    const detail = rawDesc ?? rawMsg;
+    const httpFallback = Number.isFinite(err.httpStatus) ? `HTTP ${err.httpStatus}` : null;
+    const detail = rawDesc ?? rawMsg ?? rawErr ?? httpFallback;
     const timeSec = Number.isFinite(err.parameters?.time)
       ? err.parameters.time
       : (Number.isFinite(err.serverMs) ? err.serverMs / 1000 : null);
@@ -193,15 +308,23 @@ function formatOpLimitSummary(opLimits) {
 function formatSizeBoundary(b, label = 'bytes') {
   if (!b || typeof b !== 'object') return 'not measured';
   if (b.limitConfirmed) {
-    const passText = Number.isFinite(b.largestPassingBytes) ? formatBytesHuman(b.largestPassingBytes) : '0 B';
-    const failText = Number.isFinite(b.smallestFailingBytes) ? formatBytesHuman(b.smallestFailingBytes) : 'N/A';
+    const hasPass = Number.isFinite(b.largestPassingBytes);
+    const hasFail = Number.isFinite(b.smallestFailingBytes);
+    const pair = formatBytePair(
+      hasPass ? b.largestPassingBytes : 0,
+      hasFail ? b.smallestFailingBytes : null,
+      { passFallback: '0 B', failFallback: 'N/A' },
+    );
+    const passText = formatDetailBytes(hasPass ? b.largestPassingBytes : 0, pair.pass);
+    const failText = formatDetailBytes(hasFail ? b.smallestFailingBytes : null, pair.fail);
     const reason = b.wallTimerExceeded
       ? 'Wall timer exceeded'
       : (b.error ? formatErrorText(b.error) : `HTTP ${b.failHttpStatus ?? 'error'}`);
-    return `**${passText}** pass / **${failText}** fail (\`${reason}\`)`;
+    return `${passText} pass / ${failText} fail (\`${reason}\`)`;
   }
   if (Number.isFinite(b.largestPassingBytes)) {
-    return `≥ **${formatBytesHuman(b.largestPassingBytes)}** (no ${label} cap hit at tested maximum)`;
+    const human = formatBytesHuman(b.largestPassingBytes);
+    return `≥ ${formatDetailBytes(b.largestPassingBytes, human)} (no ${label} cap hit at tested maximum)`;
   }
   return 'N/A';
 }
@@ -219,6 +342,44 @@ const kvLimits = await loadJson(path.join(reportsDir, 'kv-limits.json'));
 const kvState = await loadJson(path.join(reportsDir, 'kv-state.json'));
 const tasksLimits = await loadJson(path.join(reportsDir, 'tasks-limits.json'));
 const sandboxLimits = await loadJson(path.join(reportsDir, 'sandbox-limits.json'));
+const deployedLimits = await loadJson(path.join(reportsDir, 'deployed-limits.json'));
+const deployedState = await loadJson(path.join(reportsDir, 'deployed-state.json'));
+
+const DEPLOYED_PROBE_KINDS = new Set([
+  'tasks-deployed',
+  'manage-deploy',
+  'manage-static-prepare',
+  'manage-static-blob',
+  'manage-get',
+]);
+const DEPLOYED_ENDPOINTS = new Set([
+  '/manage/deploy',
+  '/manage/static/prepare',
+  '/manage/static/blob',
+  '/manage/get',
+]);
+const deployedPrefixes = new Set(
+  [deployedLimits?.prefix, deployedState?.kvPrefix].filter(p => typeof p === 'string' && p.length > 0),
+);
+
+function isDeployedProbeRecord(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (r.phase === 'deployed') return true;
+  if (typeof r.module === 'string' && r.module === 'tasks/probeWorker') return true;
+  if (
+    typeof r.endpoint === 'string' &&
+    (DEPLOYED_ENDPOINTS.has(r.endpoint) || r.endpoint.startsWith('/manage/static'))
+  ) {
+    return true;
+  }
+  const kind = r.input?.kind;
+  if (typeof kind === 'string' && DEPLOYED_PROBE_KINDS.has(kind)) return true;
+  const prefix = r.input?.prefix;
+  if (typeof prefix === 'string' && deployedPrefixes.has(prefix)) return true;
+  return false;
+}
+
+const deployFreeProbes = liveProbes.filter(r => !isDeployedProbeRecord(r));
 
 const liveMetrics = [];
 const baselineFallbackMetrics = [];
@@ -229,7 +390,7 @@ let heapFailing = null;
 let heapError = baselineSummary.heap.error;
 let heapSource = 'Oct 9 baseline (v0.2.0)';
 
-const heapRecords = liveProbes.filter(p => p.input?.kind === 'heap' && (!p.module || p.module === 'endpoints/capacityProbe'));
+const heapRecords = deployFreeProbes.filter(p => p.input?.kind === 'heap' && (!p.module || p.module === 'endpoints/capacityProbe'));
 if (heapRecords.length > 0) {
   for (const r of heapRecords) {
     const mib = r.input?.mib;
@@ -255,12 +416,12 @@ const heapDelta = heapFailing - baselineSummary.heap.smallestFailedPayloadMiB;
 const heapDeltaText = heapDelta === 0 ? '0 MiB (identical to 128 MiB boundary)' : `${heapDelta > 0 ? '+' : ''}${heapDelta} MiB vs 128 MiB`;
 
 // --- 2. Binary ArrayBuffer & WebAssembly.Memory Limits ---
-const chunkBufferRecords = liveProbes.filter(p => p.input?.kind === 'buffer' && (!p.module || p.module === 'endpoints/capacityProbe'));
+const chunkBufferRecords = deployFreeProbes.filter(p => p.input?.kind === 'buffer' && (!p.module || p.module === 'endpoints/capacityProbe'));
 const binaryRecords = dedupeProbeRecords([
-  ...liveProbes.filter(p => p.input?.kind === 'binary'),
+  ...deployFreeProbes.filter(p => p.input?.kind === 'binary'),
   ...(Array.isArray(bufferBoundary) ? bufferBoundary : []),
 ]);
-const wasmRecords = liveProbes.filter(p => p.input?.kind === 'wasm-memory');
+const wasmRecords = deployFreeProbes.filter(p => p.input?.kind === 'wasm-memory');
 
 let chunkPassMiB = null;
 let chunkFailMiB = null;
@@ -298,24 +459,49 @@ if (hasLiveBufferData) {
     const fill = bufferLimits.arrayBuffer?.fill ?? {};
     const edges = bufferLimits.arrayBuffer?.edges ?? {};
     const wasm = bufferLimits.wasmMemory ?? {};
-    const fillPass = formatBytesHuman(fill.largestPassingBytes);
-    const fillFail = formatBytesHuman(fill.smallestFailingBytes);
-    const edgePass = formatBytesHuman(edges.largestPassingBytes);
-    const edgeFail = formatBytesHuman(edges.smallestFailingBytes);
-    const wasmText = wasm.available === false
-      ? 'Wasm unavailable'
-      : (wasm.limitConfirmed
-        ? `Wasm ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)}) pass / ${formatNumber(wasm.smallestFailingPages)} fail`
-        : `Wasm ≥ ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)})`);
+    const fillPair = formatBytePair(fill.largestPassingBytes, fill.smallestFailingBytes);
+    const edgePair = formatBytePair(edges.largestPassingBytes, edges.smallestFailingBytes);
+    const wasmPair = formatBytePair(wasm.largestPassingBytes, wasm.smallestFailingBytes);
+    const pc = wasm.physicalCommit && typeof wasm.physicalCommit === 'object' ? wasm.physicalCommit : null;
 
-    bufferThresholdText = `${fillPass} fill / ${edgePass} edge pass (${fillFail} fail); ${wasmText}`;
-    const errText = formatErrorText(fill.error ?? edges.error ?? wasm.error, 'Memory limit exceeded');
+    let wasmText;
+    if (wasm.available === false) {
+      wasmText = 'Wasm unavailable';
+    } else if (pc) {
+      const virtualText = wasm.limitConfirmed
+        ? `Wasm ${formatNumber(wasm.largestPassingPages)} pages (${wasmPair.pass}) reserve pass / ${formatNumber(wasm.smallestFailingPages)} fail`
+        : `Wasm ≥ ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)}) reserve`;
+      let commitText;
+      if (pc.limitConfirmed) {
+        const pcPair = formatBytePair(pc.largestPassingBytes, pc.smallestFailingBytes);
+        commitText = `commit ${formatNumber(pc.largestPassingPages)} pages (${pcPair.pass}) pass / ${formatNumber(pc.smallestFailingPages)} (${pcPair.fail}) fail`;
+      } else if (pc.stoppedByCpuTimer || pc.failureClass === 'cpu_timer_exceeded') {
+        commitText = `commit ≥ ${formatNumber(pc.largestPassingPages)} pages (${formatBytesHuman(pc.largestPassingBytes)}, stopped by CPU timer at ${formatNumber(pc.smallestFailingPages)} pages)`;
+      } else if (Number.isFinite(pc.smallestFailingPages)) {
+        commitText = `commit ≥ ${formatNumber(pc.largestPassingPages)} pages (${formatBytesHuman(pc.largestPassingBytes)}, ${pc.failureClass ?? 'error'} at ${formatNumber(pc.smallestFailingPages)} pages)`;
+      } else if (Number.isFinite(pc.largestPassingPages)) {
+        commitText = `commit ≥ ${formatNumber(pc.largestPassingPages)} pages (${formatBytesHuman(pc.largestPassingBytes)})`;
+      } else {
+        commitText = `commit 0 passing (${pc.failureClass ?? 'error'})`;
+      }
+      wasmText = `${virtualText}; ${commitText}`;
+    } else {
+      wasmText = wasm.limitConfirmed
+        ? `Wasm ${formatNumber(wasm.largestPassingPages)} pages (${wasmPair.pass}) pass / ${formatNumber(wasm.smallestFailingPages)} fail`
+        : `Wasm ≥ ${formatNumber(wasm.largestPassingPages)} pages (${formatBytesHuman(wasm.largestPassingBytes)})`;
+    }
+
+    const abSummary = fillPair.fail === edgePair.fail
+      ? `${fillPair.pass} fill / ${edgePair.pass} edge pass (${fillPair.fail} fail)`
+      : `fill ${fillPair.pass} pass / ${fillPair.fail} fail; edge ${edgePair.pass} pass / ${edgePair.fail} fail`;
+    bufferThresholdText = `${abSummary}; ${wasmText}`;
+    const errText = formatErrorText(fill.error ?? edges.error ?? pc?.error ?? wasm.error, 'Memory limit exceeded');
     bufferBehaviorText = `\`${errText}\``;
     bufferComparisonText = 'Oct 9 baseline was 6.0 GiB fill / 8.0 GiB edge';
 
     const lines = [
-      `- **Full Page Write Check (\`ArrayBuffer\` \`fill\`)**: Largest passing allocation **${fillPass}** (${formatNumber(fill.largestPassingBytes)} bytes); smallest failing **${fillFail}** (${formatNumber(fill.smallestFailingBytes)} bytes) — error: \`${formatErrorText(fill.error, 'none')}\`.`,
-      `- **Virtual Reservation Check (\`ArrayBuffer\` \`edges\`)**: Largest passing allocation **${edgePass}** (${formatNumber(edges.largestPassingBytes)} bytes); smallest failing **${edgeFail}** (${formatNumber(edges.smallestFailingBytes)} bytes) — error: \`${formatErrorText(edges.error, 'none')}\`.`,
+      `- **Full Page Write Check (\`ArrayBuffer\` \`fill\`)**: Largest passing allocation ${formatDetailBytes(fill.largestPassingBytes, fillPair.pass)}; smallest failing ${formatDetailBytes(fill.smallestFailingBytes, fillPair.fail)} — error: \`${formatErrorText(fill.error, 'none')}\`.`,
+      `- **Virtual Reservation Check (\`ArrayBuffer\` \`edges\`)**: Largest passing allocation ${formatDetailBytes(edges.largestPassingBytes, edgePair.pass)}; smallest failing ${formatDetailBytes(edges.smallestFailingBytes, edgePair.fail)} — error: \`${formatErrorText(edges.error, 'none')}\`.`,
     ];
     if (fill.chunked1MiB?.atLow || fill.minimalRuntime?.atLow) {
       lines.push(
@@ -328,9 +514,50 @@ if (hasLiveBufferData) {
       );
     }
     if (wasm && typeof wasm === 'object') {
-      lines.push(
-        `- **\`WebAssembly.Memory\` (64 KiB pages)**: ${wasm.available === false ? 'Unavailable in sandbox.' : `Largest passing **${formatNumber(wasm.largestPassingPages)} pages** (${formatBytesHuman(wasm.largestPassingBytes)}), smallest failing **${formatNumber(wasm.smallestFailingPages)} pages** (${formatBytesHuman(wasm.smallestFailingBytes)}) — error: \`${formatErrorText(wasm.error, 'none')}\`. Fill at max=${wasm.fillAtLow?.ok ? 'pass' : 'fail'}, \`grow()\` at max=${wasm.growAtLow?.ok ? 'pass' : 'fail'}/fail=${wasm.growAtHigh?.ok ? 'pass' : 'fail'}.`}`,
-      );
+      if (wasm.available === false) {
+        lines.push('- **`WebAssembly.Memory` (64 KiB pages)**: Unavailable in sandbox.');
+      } else {
+        const formatBoundedCheck = (label, check) => {
+          if (!check || typeof check !== 'object') return `${label}=not run`;
+          const pagesNote = Number.isFinite(check.pages) ? ` (${formatNumber(check.pages)} pages)` : '';
+          return `${label}${pagesNote}=${check.ok ? 'pass' : `fail${check.error ? ` (\`${formatErrorText(check.error)}\`)` : ''}`}`;
+        };
+        const virtualSpan = wasm.limitConfirmed
+          ? `Largest passing **${formatNumber(wasm.largestPassingPages)} pages** (${formatBytesInline(wasm.largestPassingBytes, wasmPair.pass)}), smallest failing **${formatNumber(wasm.smallestFailingPages)} pages** (${formatBytesInline(wasm.smallestFailingBytes, wasmPair.fail)}) — error: \`${formatErrorText(wasm.error, 'none')}\``
+          : `Passed up to **${formatNumber(wasm.largestPassingPages)} pages** (${formatBytesInline(wasm.largestPassingBytes, formatBytesHuman(wasm.largestPassingBytes))}) with no virtual reservation failure`;
+        if (pc) {
+          const growSummary = `${formatBoundedCheck('`grow()` at max', wasm.growAtLow)}; ${formatBoundedCheck('`grow()` at fail', wasm.growAtHigh)}`;
+          lines.push(
+            `- **\`WebAssembly.Memory\` Virtual Reservation (64 KiB pages, \`edges\` / \`grow\`)**: ${virtualSpan}. ${growSummary}.`,
+          );
+          const strideLabel = formatStrideLabel(pc.strideBytes);
+          let commitDesc;
+          if (pc.limitConfirmed) {
+            const pcPair = formatBytePair(pc.largestPassingBytes, pc.smallestFailingBytes);
+            commitDesc = `Confirmed physical RAM commit ceiling (\`${pc.failureClass ?? 'memory_limit'}\`): **${formatNumber(pc.largestPassingPages)} pages** (${formatBytesInline(pc.largestPassingBytes, pcPair.pass)}) pass / **${formatNumber(pc.smallestFailingPages)} pages** (${formatBytesInline(pc.smallestFailingBytes, pcPair.fail)}) fail — error: \`${formatErrorText(pc.error, 'none')}\`.`;
+          } else if (pc.stoppedByCpuTimer || pc.failureClass === 'cpu_timer_exceeded') {
+            const msNote = Number.isFinite(pc.lastPassingServerMs) ? `, ${formatFixed(pc.lastPassingServerMs, 1)} ms` : '';
+            commitDesc = `Lower bound only (stopped by CPU timer — \`${pc.failureClass ?? 'cpu_timer_exceeded'}\`, NOT a confirmed memory limit): committed **${formatNumber(pc.largestPassingPages)} pages** (${formatBytesInline(pc.largestPassingBytes, formatBytesHuman(pc.largestPassingBytes))}${msNote}); stopped at **${formatNumber(pc.smallestFailingPages)} pages** (${formatBytesInline(pc.smallestFailingBytes, formatBytesHuman(pc.smallestFailingBytes))}) with \`${formatErrorText(pc.error, 'CPU timer exceeded')}\`.`;
+          } else if (Number.isFinite(pc.smallestFailingPages)) {
+            commitDesc = `Lower bound (\`${pc.failureClass ?? 'other_error'}\`): committed **${formatNumber(pc.largestPassingPages)} pages** (${formatBytesInline(pc.largestPassingBytes, formatBytesHuman(pc.largestPassingBytes))}); failed at **${formatNumber(pc.smallestFailingPages)} pages** (${formatBytesInline(pc.smallestFailingBytes, formatBytesHuman(pc.smallestFailingBytes))}) with \`${formatErrorText(pc.error, 'unknown')}\`.`;
+          } else if (Number.isFinite(pc.largestPassingPages)) {
+            commitDesc = `Committed all **${formatNumber(pc.largestPassingPages)} pages** (${formatBytesInline(pc.largestPassingBytes, formatBytesHuman(pc.largestPassingBytes))}) without hitting a memory or CPU limit.`;
+          } else {
+            commitDesc = `0 passing pages (failed at **${formatNumber(pc.smallestFailingPages)} pages**, \`${pc.failureClass ?? 'error'}\`: \`${formatErrorText(pc.error, 'unknown')}\`).`;
+          }
+          const fillChecks = [
+            wasm.fillAtLow ? formatBoundedCheck('`fillAtLow`', wasm.fillAtLow) : '`fillAtLow`=skipped',
+            wasm.fillAtHigh ? formatBoundedCheck('`fillAtHigh`', wasm.fillAtHigh) : '`fillAtHigh`=skipped (> 4,096 pages or unconfirmed)',
+          ].join('; ');
+          lines.push(
+            `- **\`WebAssembly.Memory\` Physical RAM Commit (${strideLabel}-stride page touch, distinct from virtual reservation)**: ${commitDesc} Bounded fill cross-checks: ${fillChecks}.`,
+          );
+        } else {
+          lines.push(
+            `- **\`WebAssembly.Memory\` (64 KiB pages)**: ${virtualSpan}. Fill at max=${wasm.fillAtLow?.ok ? 'pass' : 'fail'}, \`grow()\` at max=${wasm.growAtLow?.ok ? 'pass' : 'fail'}/fail=${wasm.growAtHigh?.ok ? 'pass' : 'fail'}.`,
+          );
+        }
+      }
     }
     lines.push('- **Baseline Delta**: Oct 9 early-access baseline permitted 6.0 GiB fill / 8.0 GiB unstable edge allocation; external binary buffers now enforce the measured ceiling above.');
     bufferDetailSection = lines.join('\n');
@@ -427,7 +654,7 @@ let cpuSource = 'Oct 9 baseline (v0.2.0)';
 let hasLiveCpu = false;
 
 const cpuProbeRecords = dedupeProbeRecords([
-  ...liveProbes.filter(p => p.input?.kind === 'cpu' && (!p.module || p.module === 'endpoints/capacityProbe')),
+  ...deployFreeProbes.filter(p => p.input?.kind === 'cpu' && (!p.module || p.module === 'endpoints/capacityProbe')),
   ...(Array.isArray(cpuBoundary) ? cpuBoundary : []),
 ]);
 const cpuTimeoutRecords = cpuProbeRecords.filter(p => !p.ok && /CPU timer exceeded/i.test(p.error || '') && Number.isFinite(p.serverMs));
@@ -473,8 +700,8 @@ if (hasLiveCpu) {
 }
 
 // Wall-Clock Timer synthesis (explicit sandbox probe, tasks probe, or incidental live observations)
-const incidentalWallProbes = liveProbes.filter(
-  p => !p.ok && /Wall timer exceeded/i.test(p.error || '') && Number.isFinite(p.serverMs),
+const incidentalWallProbes = deployFreeProbes.filter(
+  p => !p.ok && /Wall timer exceeded/i.test(p.error || '') && Number.isFinite(p.serverMs) && (!p.module || p.module === 'endpoints/capacityProbe'),
 );
 let wallThresholdText = 'Not measured explicitly';
 let wallBehaviorText = 'Run `npm run probe -- sandbox` (and `tasks`) to measure';
@@ -823,12 +1050,13 @@ if (cacheLimits && typeof cacheLimits === 'object') {
   const frontierNote = ev.evictionFrontier
     ? ` Frontier (untouched binary search): newest evicted idx=${ev.evictionFrontier.newestEvictedIndex}, oldest surviving idx=${ev.evictionFrontier.oldestSurvivingIndex ?? 'none'} (${formatNumber(ev.evictionFrontier.survivingKeys)} surviving keys ≈ **${formatMiB(ev.evictionFrontier.estimatedCapacityBytes)}**).`
     : '';
+  const evElapsedText = `${ev.elapsedSeconds ?? 0} s${Number.isFinite(cacheLimits.totalPhaseElapsedSeconds) ? `; total phase elapsed: ${cacheLimits.totalPhaseElapsedSeconds} s` : ''}`;
   const cacheLines = [
     `- **Key & Value Boundaries**: 128-char key ${b.keySize?.passed128 ? 'passed' : 'failed'}, 129-char key ${b.keySize?.passed129 ? 'passed' : 'rejected'} (\`${formatErrorText(b.keySize?.error129, 'none')}\`). Max JSON value: **${formatNumber(valBytes)} bytes** (next byte ${formatNumber(b.valueSize?.smallestFailingAsciiBytes)} rejected); multi-byte UTF-8 check indicates **${unit}**.`,
     `- **TTL & Batch Limits**: TTL \`2,592,000 s\` ${b.ttl?.passed2592000 ? 'passed' : 'failed'}, \`2,592,001 s\` ${b.ttl?.passed2592001 ? 'passed' : 'rejected'}, \`0 s\` ${b.ttl?.passed0 ? 'passed' : 'rejected'}. \`getMany\` 100 keys ${b.getManyCount?.passed100 ? 'passed' : 'failed'}, 101 keys ${b.getManyCount?.passed101 ? 'passed' : 'rejected'}. Atomic ops + BigInt check: **${b.ops?.ok ? 'passed' : 'failed'}**.`,
     `- **Cross-Invocation Canary**: **${canaryHits}/${canaryAttempts}** hits across separate \`/manage/run\` calls (${canary.persistent ? 'persistent across invocations' : 'inconclusive — possible isolate-local/ephemeral cache'}).`,
     `- **\`getMany\` Large-Payload Probe**: ${gmPayload && typeof gmPayload === 'object' ? (gmPayload.limitHit ? `Rejected at ${gmPayload.smallestFailingKeys ?? 'N/A'} keys; largest passing batch was ${gmPayload.largestPassingKeys ?? 'N/A'} keys (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(gmPayload.error)}\`.` : `All ${gmPayload.maxTestedKeys ?? 'N/A'} large keys returned (${formatNumber(gmPayload.largestPassingCombinedBytes)} bytes, ${gmPayload.largestPassingHits ?? 'N/A'} hits) with no response-size rejection.`) : 'Not run.'}`,
-    `- **Eviction Survey (cap: ${ev.maxMiBCap ?? 128} MiB / ${ev.maxSecondsCap ?? 240} s, TTL ${ev.ttlSeconds ?? 900} s${ev.checkedFreshOnly ? ', untouched indices only' : ''})**: ${evictionSummary}. Keys written: ${ev.keysWritten ?? 0} (${formatNumber(ev.totalValueJsonBytes ?? 0)} value bytes in ${ev.elapsedSeconds ?? 0} s).${frontierNote}`,
+    `- **Eviction Survey (cap: ${ev.maxMiBCap ?? 128} MiB / ${ev.maxSecondsCap ?? 240} s, TTL ${ev.ttlSeconds ?? 900} s${ev.checkedFreshOnly ? ', untouched indices only' : ''})**: ${evictionSummary}. Keys written: ${ev.keysWritten ?? 0} (${formatNumber(ev.totalValueJsonBytes ?? 0)} value bytes in ${evElapsedText}).${frontierNote}`,
   ];
   const ipcCache = cacheLimits.ipcByteVsCount;
   if (ipcCache && typeof ipcCache === 'object' && !ipcCache.skipped) {
@@ -960,8 +1188,12 @@ if (kvLimits && typeof kvLimits === 'object') {
       `- **IPC Byte vs Key-Count Check (64 × 32 KiB)**: ${ipcKv.limitHit ? `Hit cap at ${ipcKv.smallestFailingKeys ?? 'N/A'} keys; largest passing **${ipcKv.largestPassingKeys ?? 'N/A'} keys** (${formatNumber(ipcKv.largestPassingCombinedBytes)} bytes) — error: \`${formatErrorText(ipcKv.error)}\`.` : `All ${ipcKv.largestPassingKeys ?? 'N/A'} × 32 KiB keys returned (${formatNumber(ipcKv.largestPassingCombinedBytes)} bytes).`}`,
     );
   }
+  const kvTimingParts = [];
+  if (Number.isFinite(st.elapsedSeconds)) kvTimingParts.push(`fill elapsed: ${st.elapsedSeconds} s`);
+  if (Number.isFinite(kvLimits.totalPhaseElapsedSeconds)) kvTimingParts.push(`total phase elapsed: ${kvLimits.totalPhaseElapsedSeconds} s`);
+  const kvTimingNote = kvTimingParts.length > 0 ? `; ${kvTimingParts.join(', ')}` : '';
   kvLines.push(
-    `- **Persistent Storage Quota (caps: ${st.maxMiBCap ?? 128} MiB / ${st.maxSecondsCap ?? 600} s, safety TTL ${st.ttlSeconds ?? 3600} s)**: ${storageSummary}. Accounting: **${st.keysWritten ?? 0} keys** (${formatNumber(st.totalKeyBytes ?? 0)} key bytes + ${formatNumber(st.totalValueJsonBytes ?? 0)} value bytes = ${formatNumber(st.totalCombinedBytes ?? 0)} combined bytes; ambiguous batches: ${st.ambiguousBatches ?? 0}).`,
+    `- **Persistent Storage Quota (caps: ${st.maxMiBCap ?? 128} MiB / ${st.maxSecondsCap ?? 600} s, safety TTL ${st.ttlSeconds ?? 3600} s)**: ${storageSummary}. Accounting: **${st.keysWritten ?? 0} keys** (${formatNumber(st.totalKeyBytes ?? 0)} key bytes + ${formatNumber(st.totalValueJsonBytes ?? 0)} value bytes = ${formatNumber(st.totalCombinedBytes ?? 0)} combined bytes; ambiguous batches: ${st.ambiguousBatches ?? 0}${kvTimingNote}).`,
     `- **Full-Store Overwrite Behavior**: ${overwriteText}`,
     `- **Rate Limits & Cross-Bucket Sharing (run after \`verify-empty\` cleanup)**:`,
     ...crossBucketLines,
@@ -1084,12 +1316,22 @@ if (sandboxLimits && typeof sandboxLimits === 'object') {
 
   const compactSize = (b) => {
     if (!b || typeof b !== 'object') return 'n/a';
-    if (b.limitConfirmed) return `${formatBytesHuman(b.largestPassingBytes)} pass/${formatBytesHuman(b.smallestFailingBytes)} fail`;
+    if (b.limitConfirmed) {
+      const pair = formatBytePair(
+        Number.isFinite(b.largestPassingBytes) ? b.largestPassingBytes : 0,
+        b.smallestFailingBytes,
+        { passFallback: '0 B', failFallback: 'N/A' },
+      );
+      return `${pair.pass} pass/${pair.fail} fail`;
+    }
     return `≥ ${formatBytesHuman(b.largestPassingBytes)}`;
   };
   sandboxThresholdText = `args ${compactSize(mp.argsSize)}; sources ${compactSize(mp.sourcesSize)}; return ${compactSize(mp.returnSize)}`;
   sandboxBehaviorText = `console.log: line=${cl.singleLine?.truncated ? `${formatNumber(cl.singleLine.truncatedAtChars)} chars (M)` : `≥${formatNumber(cl.singleLine?.maxCapturedChars)}`}, entries=${cl.entryCount?.capObserved ? formatNumber(cl.entryCount.maxCapturedEntries) : `≥${formatNumber(cl.entryCount?.maxCapturedEntries)}`}, bytes=${cl.totalBytes?.capObserved ? formatBytesHuman(cl.totalBytes.maxCapturedBytes) : `≥${formatBytesHuman(cl.totalBytes?.maxCapturedBytes)}`}`;
 
+  const rbPair = of.requestBody?.tested && Number.isFinite(of.requestBody.smallestFailingBytes)
+    ? formatBytePair(of.requestBody.largestPassingBytes, of.requestBody.smallestFailingBytes)
+    : null;
   const fetchSummaryParts = [];
   if (of.redirects?.tested) {
     fetchSummaryParts.push(
@@ -1102,11 +1344,15 @@ if (sandboxLimits && typeof sandboxLimits === 'object') {
     fetchSummaryParts.push(`burst clean: ${of.burst.largestCleanBurst ?? 0}${of.burst.failOutcomeClass ? ` (${of.burst.failOutcomeClass})` : ''}`);
   }
   if (of.requestBody?.tested) {
-    fetchSummaryParts.push(
-      of.requestBody.smallestFailingBytes
-        ? `POST body: ${formatBytesHuman(of.requestBody.largestPassingBytes)} pass (${of.requestBody.failOutcomeClass})`
-        : `POST body ≥ ${formatBytesHuman(of.requestBody.largestPassingBytes)}`,
-    );
+    if (of.requestBody.smallestFailingBytes) {
+      if (of.requestBody.failOutcomeClass === 'memory_limit_exceeded') {
+        fetchSummaryParts.push(`POST body ≥ ${rbPair.pass} (isolate OOM at ${rbPair.fail} — lower bound)`);
+      } else {
+        fetchSummaryParts.push(`POST body: ${rbPair.pass} pass (${of.requestBody.failOutcomeClass})`);
+      }
+    } else {
+      fetchSummaryParts.push(`POST body ≥ ${formatBytesHuman(of.requestBody.largestPassingBytes)}`);
+    }
   }
   sandboxComparisonText = fetchSummaryParts.join('; ') || 'Outbound fetch probes unavailable';
 
@@ -1117,13 +1363,15 @@ if (sandboxLimits && typeof sandboxLimits === 'object') {
   const bodyDetail = !of.requestBody?.tested
     ? 'Not run (no reachable HTTPS echo target).'
     : (of.requestBody.smallestFailingBytes
-      ? `Passed up to **${formatBytesHuman(of.requestBody.largestPassingBytes)}**; stopped at **${formatBytesHuman(of.requestBody.smallestFailingBytes)}** — classified as **\`${of.requestBody.failOutcomeClass}\`**` +
+      ? `Passed up to ${formatDetailBytes(of.requestBody.largestPassingBytes, rbPair.pass)}; stopped at ${formatDetailBytes(of.requestBody.smallestFailingBytes, rbPair.fail)} — classified as **\`${of.requestBody.failOutcomeClass}\`**` +
         (of.requestBody.failOutcomeClass === 'upstream_http_error'
           ? ` (remote HTTP ${of.requestBody.failHttpStatus} — lower bound for Telegram platform)`
           : (of.requestBody.failOutcomeClass === 'wall_timer_exceeded'
             ? ` (isolate 3 s Wall Timer hit during upload — NOT a \`fetch\` size cap)`
-            : ` (\`${formatErrorText(of.requestBody.error)}\`)`)) + '.'
-      : `Passed up to **${formatBytesHuman(of.requestBody.largestPassingBytes)}** with no rejection.`);
+            : (of.requestBody.failOutcomeClass === 'memory_limit_exceeded'
+              ? ` (isolate RAM OOM lower bound — isolate hit its memory limit allocating/buffering the request body, NOT a \`sdk.fetch\` body size cap; \`${formatErrorText(of.requestBody.error, 'Memory limit exceeded')}\`)`
+              : ` (\`${formatErrorText(of.requestBody.error)}\`)`))) + '.'
+      : `Passed up to ${formatDetailBytes(of.requestBody.largestPassingBytes, formatBytesHuman(of.requestBody.largestPassingBytes))} with no rejection.`);
 
   const redirectDetail = !of.redirects?.tested
     ? 'Not run (no reachable `/redirect/{n}` target).'
@@ -1132,7 +1380,19 @@ if (sandboxLimits && typeof sandboxLimits === 'object') {
       : `Passed up to **${of.redirects.largestPassingHops}** hops on \`${of.redirects.host}\`.`);
 
   const burstDetail = of.burst && Array.isArray(of.burst.runs) && of.burst.runs.length > 0
-    ? of.burst.runs.map(r => `${r.requested} reqs → ${r.succeeded ?? 0}/${r.attempted ?? 0} ok (\`${r.outcomeClass}\`${r.stoppedByTimeBudget ? ', time-budget' : ''}${r.stoppedByFrozenClock ? ', frozen-clock' : ''})`).join('; ')
+    ? of.burst.runs.map(r => {
+        const statusSummary = formatHttpStatusCounts(r.httpStatusCounts);
+        const extras = [
+          `\`${r.outcomeClass}\``,
+          ...(statusSummary ? [statusSummary] : []),
+          ...(Number.isFinite(r.platformErrorCount) && r.platformErrorCount > 0
+            ? [`platform errors: ${formatNumber(r.platformErrorCount)}`]
+            : []),
+          ...(r.stoppedByTimeBudget ? ['time-budget'] : []),
+          ...(r.stoppedByFrozenClock ? ['frozen-clock'] : []),
+        ];
+        return `${r.requested} reqs → ${r.succeeded ?? 0}/${r.attempted ?? 0} ok (${extras.join(', ')})`;
+      }).join('; ')
     : 'Not run.';
 
   sandboxDetailSection = [
@@ -1145,6 +1405,509 @@ if (sandboxLimits && typeof sandboxLimits === 'object') {
     `- **Outbound \`fetch\` Concurrent Subrequest Burst (\`${of.burst?.target ?? 'n/a'}\`)**: ${burstDetail}`,
     `- **Outbound \`fetch\` Request Body Size**: ${bodyDetail}`,
   ].join('\n');
+}
+
+// --- 10. Deployed Platform Limits (Phase 2) ---
+function formatDeployedByteLimit(obj, {
+  passKey = 'maxPassedBytes',
+  failKey = 'minFailedBytes',
+  capBytesKey = null,
+  stageKey = null,
+} = {}) {
+  if (!obj || typeof obj !== 'object') {
+    return { compact: 'n/a', detail: 'Not measured' };
+  }
+  if (obj.skipped === true) {
+    return {
+      compact: 'skipped',
+      detail: `Skipped (\`${obj.reason ?? 'skipped'}\`${obj.note ? ` — ${obj.note}` : ''})`,
+    };
+  }
+  const pass = obj[passKey];
+  const fail = obj[failKey];
+  const hasPass = Number.isFinite(pass);
+  const hasFail = Number.isFinite(fail);
+  const stage = stageKey && typeof obj[stageKey] === 'string' && obj[stageKey] ? obj[stageKey] : null;
+  const stageCompact = stage ? ` [${stage}]` : '';
+  const stageDetail = stage ? ` at \`${stage}\` stage` : '';
+  const errObj = obj.boundaryFailError ?? obj.firstFailError ?? obj.error ?? null;
+  const errDetail = errObj ? ` (\`${formatErrorText(errObj)}\`)` : '';
+
+  if (hasPass && hasFail) {
+    const pair = formatBytePair(pass, fail);
+    return {
+      compact: `${pair.pass} pass / ${pair.fail} fail${stageCompact}`,
+      detail: `${formatDetailBytes(pass, pair.pass)} pass / ${formatDetailBytes(fail, pair.fail)} fail${stageDetail}${errDetail}`,
+    };
+  }
+  if (hasPass) {
+    const hPass = formatBytesHuman(pass);
+    const capNote = capBytesKey && Number.isFinite(obj[capBytesKey])
+      ? ` (cap ${formatBytesHuman(obj[capBytesKey])} — lower bound)`
+      : (obj.lowerBoundOnly ? ' (lower bound)' : '');
+    return {
+      compact: `≥ ${hPass}`,
+      detail: `≥ ${formatDetailBytes(pass, hPass)}${capNote}`,
+    };
+  }
+  if (hasFail) {
+    const hFail = formatBytesHuman(fail);
+    return {
+      compact: `0 pass / ${hFail} fail${stageCompact}`,
+      detail: `0 pass / ${formatDetailBytes(fail, hFail)} fail${stageDetail}${errDetail}`,
+    };
+  }
+  return {
+    compact: 'n/a',
+    detail: errObj ? `Failed (\`${formatErrorText(errObj)}\`)` : 'Inconclusive',
+  };
+}
+
+function formatDeployedCountLimit(obj, {
+  passKey,
+  failKey,
+  capKey = 'cap',
+  noun = 'items',
+  stageKey = null,
+} = {}) {
+  if (!obj || typeof obj !== 'object') {
+    return { compact: 'n/a', detail: 'Not measured' };
+  }
+  if (obj.skipped === true) {
+    return {
+      compact: 'skipped',
+      detail: `Skipped (\`${obj.reason ?? 'skipped'}\`${obj.note ? ` — ${obj.note}` : ''})`,
+    };
+  }
+  const pass = obj[passKey];
+  const fail = obj[failKey];
+  const hasPass = Number.isFinite(pass);
+  const hasFail = Number.isFinite(fail);
+  const stage = stageKey && typeof obj[stageKey] === 'string' && obj[stageKey] ? obj[stageKey] : null;
+  const stageCompact = stage ? ` [${stage}]` : '';
+  const stageDetail = stage ? ` at \`${stage}\` stage` : '';
+  const errObj = obj.boundaryFailError ?? obj.firstFailError ?? obj.error ?? null;
+  const errDetail = errObj ? ` (\`${formatErrorText(errObj)}\`)` : '';
+
+  if (hasPass && hasFail) {
+    return {
+      compact: `${formatNumber(pass)} pass / ${formatNumber(fail)} fail${stageCompact}`,
+      detail: `**${formatNumber(pass)}** ${noun} pass / **${formatNumber(fail)}** fail${stageDetail}${errDetail}`,
+    };
+  }
+  if (hasPass) {
+    const capNote = Number.isFinite(obj[capKey])
+      ? ` (cap ${formatNumber(obj[capKey])} — lower bound)`
+      : (obj.lowerBoundOnly ? ' (lower bound)' : '');
+    return {
+      compact: `≥ ${formatNumber(pass)} ${noun}`,
+      detail: `≥ **${formatNumber(pass)}** ${noun}${capNote}`,
+    };
+  }
+  if (hasFail) {
+    return {
+      compact: `0 pass / ${formatNumber(fail)} fail${stageCompact}`,
+      detail: `0 pass / **${formatNumber(fail)}** ${noun} fail${stageDetail}${errDetail}`,
+    };
+  }
+  return {
+    compact: 'n/a',
+    detail: errObj ? `Failed (\`${formatErrorText(errObj)}\`)` : 'Inconclusive',
+  };
+}
+
+function formatQueuedMib(m) {
+  if (!m || typeof m !== 'object') return { compact: 'n/a', detail: 'Not measured' };
+  const hasPass = Number.isFinite(m.maxPassedMib);
+  const hasFail = Number.isFinite(m.minFailedMib);
+  if (hasPass && hasFail) {
+    return {
+      compact: `${formatNumber(m.maxPassedMib)}/${formatNumber(m.minFailedMib)} MiB`,
+      detail: `**${formatNumber(m.maxPassedMib)} MiB** pass / **${formatNumber(m.minFailedMib)} MiB** fail`,
+    };
+  }
+  if (hasPass) {
+    const capNote = Number.isFinite(m.capMib) ? ` (cap ${formatNumber(m.capMib)} MiB — lower bound)` : ' (lower bound)';
+    return {
+      compact: `≥ ${formatNumber(m.maxPassedMib)} MiB`,
+      detail: `≥ **${formatNumber(m.maxPassedMib)} MiB**${capNote}`,
+    };
+  }
+  if (hasFail) {
+    return {
+      compact: `0/${formatNumber(m.minFailedMib)} MiB`,
+      detail: `0 pass / **${formatNumber(m.minFailedMib)} MiB** fail`,
+    };
+  }
+  return { compact: 'n/a', detail: 'Inconclusive' };
+}
+
+let deployedQueuedThresholdText = 'Not measured in this run';
+let deployedQueuedBehaviorText = 'Run `TGCLOUD_ALLOW_DEPLOY=1 npm run probe -- deployed` (opt-in)';
+let deployedQueuedNotesText = 'Real queued `tasks/probeWorker` CPU, wall-clock, memory, IPC & concurrency';
+let deployedQueuedSource = 'not measured';
+
+let deployedEnqueueThresholdText = 'Not measured in this run';
+let deployedEnqueueBehaviorText = 'Run `TGCLOUD_ALLOW_DEPLOY=1 npm run probe -- deployed` (opt-in)';
+let deployedEnqueueNotesText = 'Payload cap, per-run cap, 24 h delay, queue depth & cron schedule limits';
+let deployedEnqueueSource = 'not measured';
+
+let deployedBundleThresholdText = 'Not measured in this run';
+let deployedBundleBehaviorText = 'Run `TGCLOUD_ALLOW_DEPLOY=1 npm run probe -- deployed` (opt-in)';
+let deployedBundleNotesText = 'JS module/bundle limits and Mini App static site limits';
+let deployedBundleSource = 'not measured';
+
+let deployedDetailSection = '- **Status**: Not measured in this run. Execute `TGCLOUD_ALLOW_DEPLOY=1 npm run probe -- deployed` (or the opt-in `deployed` CI phase) on a disposable test bot to measure live queued `tasks/` worker limits, `tasks.enqueue` caps, cron schedules, and deploy bundle / Mini App static hosting boundaries.';
+
+if (deployedLimits && typeof deployedLimits === 'object') {
+  const v = deployedLimits.cliVersion || installedCliVersion;
+  const deployedLiveSource = `live (v${v})`;
+  deployedQueuedSource = deployedLiveSource;
+  deployedEnqueueSource = deployedLiveSource;
+  deployedBundleSource = deployedLiveSource;
+  liveMetrics.push(`deployed (v${v})`);
+
+  const groups = deployedLimits.groups && typeof deployedLimits.groups === 'object' ? deployedLimits.groups : {};
+  const qt = groups.queuedTasks && typeof groups.queuedTasks === 'object' ? groups.queuedTasks : null;
+  const el = groups.enqueueLimits && typeof groups.enqueueLimits === 'object' ? groups.enqueueLimits : null;
+  const sc = groups.schedules && typeof groups.schedules === 'object' ? groups.schedules : null;
+  const bs = groups.bundleStatic && typeof groups.bundleStatic === 'object' ? groups.bundleStatic : null;
+
+  const section10Lines = [];
+
+  // --- Group A: Queued Tasks + Concurrency Overlap ---
+  const conc = el?.concurrency && typeof el.concurrency === 'object' ? el.concurrency : null;
+  let concCompact = 'concurrency n/a';
+  let concDetail = 'Not measured.';
+  if (conc) {
+    if (conc.skipped) {
+      concCompact = `concurrency skipped (${conc.reason ?? 'skipped'})`;
+      concDetail = `Skipped (\`${conc.reason ?? 'skipped'}\`${conc.note ? ` — ${conc.note}` : ''}).`;
+    } else if (conc.enqueued === 0 && Array.isArray(conc.enqueueErrors) && conc.enqueueErrors.length > 0) {
+      concCompact = 'concurrency 0 enqueued';
+      concDetail = `0/${formatNumber(conc.requested)} enqueued (\`${conc.enqueueErrors.map(e => formatErrorText(e)).join('; ')}\`).`;
+    } else {
+      concCompact = `overlap=${formatNumber(conc.maxConcurrentOverlap)} (max running=${formatNumber(conc.maxObservedRunning)})`;
+      const frozenNote = Number.isFinite(conc.clockFrozenIntervals) && conc.clockFrozenIntervals > 0
+        ? `; ${formatNumber(conc.clockFrozenIntervals)} interval(s) had frozen \`Date.now()\``
+        : '';
+      concDetail = `Requested **${formatNumber(conc.requested)}** simultaneous slots: **${formatNumber(conc.enqueued)}** enqueued, **${formatNumber(conc.completed)}** completed; peak sweep-line overlap **\`maxConcurrentOverlap\`: ${formatNumber(conc.maxConcurrentOverlap)}**, peak queue gauge \`running\`: **${formatNumber(conc.maxObservedRunning)}**${frozenNote}.`;
+    }
+  }
+
+  section10Lines.push('#### Group A — Real Queued `tasks/` Worker (`tasks/probeWorker`)');
+  if (!qt) {
+    deployedQueuedThresholdText = 'Not measured';
+    deployedQueuedBehaviorText = concCompact;
+    deployedQueuedNotesText = 'Group A absent from deployed-limits.json';
+    section10Lines.push('- **Status**: Group A data not present in `reports/deployed-limits.json`.');
+  } else if (qt.skipped) {
+    const reasonLabel = qt.inSync === false ? '`in_sync: false`' : `\`${qt.reason ?? 'skipped'}\``;
+    deployedQueuedThresholdText = `Skipped (${reasonLabel})`;
+    deployedQueuedBehaviorText = concCompact;
+    deployedQueuedNotesText = qt.inSync === false
+      ? 'Another environment executes queued tasks (`npx tgcloud tasks sync` required)'
+      : (qt.tasksStatusError ? `GET /manage/tasks failed (${formatErrorText(qt.tasksStatusError)})` : (qt.note ?? 'Group A skipped'));
+    section10Lines.push(
+      `- **Status**: Skipped cleanly (${reasonLabel}${qt.tasksStatusError ? `: \`${formatErrorText(qt.tasksStatusError)}\`` : ''})${qt.note ? ` — ${qt.note}` : ''}.`,
+    );
+  } else if (qt.abortedReason) {
+    const smokeErr = formatErrorText(qt.smoke?.enqueueError, qt.abortedReason);
+    deployedQueuedThresholdText = `Aborted (\`${qt.abortedReason}\`)`;
+    deployedQueuedBehaviorText = `Smoke failed (\`${smokeErr}\`); ${concCompact}`;
+    deployedQueuedNotesText = 'Remaining Group A probes aborted after smoke failure';
+    section10Lines.push(
+      `- **Smoke Probe**: Failed (\`${qt.abortedReason}\`, error: \`${smokeErr}\`); remaining Group A probes were aborted.`,
+    );
+  } else {
+    // Smoke
+    const smoke = qt.smoke && typeof qt.smoke === 'object' ? qt.smoke : null;
+    if (smoke) {
+      const dispatchNote = Number.isFinite(smoke.ctxDispatchLatencyMs)
+        ? `, dispatch latency ${formatMsOrSec(smoke.ctxDispatchLatencyMs)}`
+        : '';
+      section10Lines.push(
+        `- **Smoke & Dispatch**: ${smoke.ok ? `Passed (driver ${formatMsOrSec(smoke.driverElapsedMs)}, worker ${formatMsOrSec(smoke.workerElapsedMs)}${dispatchNote}).` : `Outcome \`${smoke.outcome ?? 'failed'}\`${smoke.enqueueError ? ` (\`${formatErrorText(smoke.enqueueError)}\`)` : ''}.`}`,
+      );
+    }
+
+    // Memory
+    const qHeap = formatQueuedMib(qt.memory?.heap);
+    const qAb = formatQueuedMib(qt.memory?.arrayBuffer);
+    section10Lines.push(
+      `- **Queued Worker Memory**: JS Heap ${qHeap.detail}; ArrayBuffer ${qAb.detail}.`,
+    );
+
+    // CPU
+    const slices = qt.cpu?.slices && typeof qt.cpu.slices === 'object' ? qt.cpu.slices : null;
+    const syncConf = qt.cpu?.syncConfirmation && typeof qt.cpu.syncConfirmation === 'object' ? qt.cpu.syncConfirmation : null;
+    let qCpuCompact = 'CPU n/a';
+    let qCpuDetail = 'Not measured.';
+    if (slices) {
+      if (slices.stoppedByCap || slices.lowerBoundOnly) {
+        const lbMs = Number.isFinite(slices.lowerBoundMs) ? slices.lowerBoundMs : slices.lastCompletedElapsedMs;
+        qCpuCompact = `CPU ≥ ${formatMsOrSec(lbMs)} (cap)`;
+        qCpuDetail = `Lower bound only (\`stoppedByCap: true\`, safety cap ${formatNumber(slices.maxCpuSecondsCap)} s): completed **${formatNumber(slices.lastCompletedSlice)} slices** (${formatNumber(slices.lastCompletedIterations)} iters, **${formatMsOrSec(lbMs)}**).`;
+      } else if (slices.limitConfirmed) {
+        const win = formatMsWindow(slices.lastCompletedElapsedMs, slices.driverObservedDrainMs);
+        qCpuCompact = `CPU ${win}`;
+        qCpuDetail = `Confirmed termination (\`${slices.outcome ?? 'killed'}\`): window **${win}** (last completed slice #${formatNumber(slices.lastCompletedSlice)}, ${formatNumber(slices.lastCompletedIterations)} iters).`;
+      } else {
+        qCpuCompact = `CPU ${slices.outcome ?? 'n/a'}`;
+        qCpuDetail = `Outcome \`${slices.outcome ?? 'unknown'}\`${slices.timedOut ? ' (timed out)' : ''}.`;
+      }
+      if (syncConf) {
+        if (syncConf.skipped) {
+          qCpuDetail += ` \`cpu-sync\` skipped (\`${syncConf.reason ?? 'skipped'}\`).`;
+        } else {
+          const p = syncConf.passProbe;
+          const f = syncConf.failProbe;
+          const passPart = p
+            ? `0.7× (${formatNumber(p.iterations)} iters)=${p.ok ? `pass (${formatMsOrSec(p.elapsedMs)})` : `\`${p.outcome ?? 'fail'}\``}`
+            : '0.7×=n/a';
+          const failPart = f
+            ? `1.4× (${formatNumber(f.iterations)} iters)=${f.ok ? `pass (${formatMsOrSec(f.elapsedMs)})` : `\`${f.outcome ?? 'fail'}\` (drain ${formatMsOrSec(f.driverObservedDrainMs)})`}`
+            : `1.4×=skipped (\`${syncConf.reason ?? 'cap'}\`)`;
+          qCpuDetail += ` \`cpu-sync\`: ${passPart}; ${failPart}${syncConf.confirmedContinuousLimit ? ' — continuous CPU ceiling confirmed' : ''}.`;
+        }
+      }
+    }
+    section10Lines.push(`- **Queued Worker CPU (\`cpu-slices\` / \`cpu-sync\`)**: ${qCpuDetail}`);
+
+    // Wall-Clock
+    const wc = qt.wallClock && typeof qt.wallClock === 'object' ? qt.wallClock : null;
+    let qWallCompact = 'Wall n/a';
+    let qWallDetail = 'Not measured.';
+    let wallNotesTag = '';
+    if (wc) {
+      const mode = wc.modeUsed ?? 'unknown';
+      const hostNote = wc.host ? ` via \`${wc.host}\`` : '';
+      const fbNote = wc.fallbackReason ? `, fallback: \`${wc.fallbackReason}\`` : '';
+      const sdkIoCaveat = wc.modeUsed === 'sdk-io'
+        ? ' Caveat: `sdk-io` fallback mode performs repeated SDK calls, so termination could reflect CPU limits rather than a pure wall-clock ceiling.'
+        : '';
+      if (wc.clockFrozenInQueuedTask) {
+        qWallCompact = `Wall clock-frozen (\`${mode}\`)`;
+        wallNotesTag = '; `Date.now()` frozen in queued task';
+        qWallDetail = `\`Date.now()\` remained frozen across async I/O inside the queued worker (\`stopReason: clock-frozen\`, mode \`${mode}\`${hostNote}${fbNote}, ${formatNumber(wc.calls)} calls) — wall-clock ceiling could not be timed by worker clock.${wc.note ? ` ${wc.note}` : ''}`;
+      } else if (wc.limitConfirmed) {
+        const win = formatMsWindow(wc.lastHeartbeatElapsedMs, wc.driverObservedDrainMs);
+        qWallCompact = `Wall ${win} (\`${mode}\`)`;
+        qWallDetail = `Confirmed termination (\`${wc.outcome ?? 'killed'}\`, mode \`${mode}\`${hostNote}${fbNote}): window **${win}** (${formatNumber(wc.heartbeats)} heartbeats, ${formatNumber(wc.calls)} calls).${sdkIoCaveat}`;
+      } else if (wc.lowerBoundOnly) {
+        const lbMs = Number.isFinite(wc.lowerBoundMs) ? wc.lowerBoundMs : wc.lastHeartbeatElapsedMs;
+        qWallCompact = `Wall ≥ ${formatMsOrSec(lbMs)} (\`${mode}\`, cap)`;
+        qWallDetail = `Lower bound only (reached ${formatNumber(wc.targetSecondsCap)} s cap, mode \`${mode}\`${hostNote}${fbNote}): **≥ ${formatMsOrSec(lbMs)}** (${formatNumber(wc.heartbeats)} heartbeats, ${formatNumber(wc.calls)} calls).${sdkIoCaveat}`;
+      } else {
+        qWallCompact = `Wall ${wc.outcome ?? 'n/a'} (\`${mode}\`)`;
+        qWallDetail = `Outcome \`${wc.outcome ?? 'unknown'}\` (mode \`${mode}\`${hostNote}${fbNote}, ${formatNumber(wc.calls)} calls${wc.timedOut ? ', timed out' : ''}).${sdkIoCaveat}`;
+      }
+    }
+    section10Lines.push(`- **Queued Worker Wall-Clock**: ${qWallDetail}`);
+
+    // IPC
+    const ipc = qt.ipc && typeof qt.ipc === 'object' ? qt.ipc : null;
+    let ipcCompact = 'IPC n/a';
+    let ipcDetail = 'Not measured.';
+    if (ipc) {
+      const fmtIpcSide = (label, side, requireSeed = false) => {
+        if (!side || typeof side !== 'object') return { compact: `${label}: n/a`, detail: `\`${label}\`: not run` };
+        if (requireSeed && side.seeded === false) {
+          return {
+            compact: `${label}: seed failed`,
+            detail: `\`${label}\`: KV scratch seed failed (\`${formatErrorText(side.seedError)}\`)`,
+          };
+        }
+        const s31 = side.at31?.ok ? 'pass' : (side.at31?.outcome ?? 'fail');
+        const s32 = side.at32?.ok ? 'pass' : (side.at32?.outcome ?? 'fail');
+        const bTag = side.twoMiBBoundaryObserved ? ' (2 MiB boundary confirmed)' : '';
+        return {
+          compact: `${label} 31=${s31}/32=${s32}`,
+          detail: `\`${label}\` 31×64 KiB=${s31} / 32×64 KiB=${s32}${bTag}`,
+        };
+      };
+      const dbSide = fmtIpcSide('db.all', ipc.dbAll, false);
+      const kvSide = fmtIpcSide('kv.getMany', ipc.kvGetMany, true);
+      ipcCompact = `${dbSide.compact}; ${kvSide.compact}`;
+      ipcDetail = `${dbSide.detail}; ${kvSide.detail}.`;
+    }
+    section10Lines.push(`- **Queued Worker IPC (31 vs 32 × 64 KiB)**: ${ipcDetail}`);
+
+    deployedQueuedThresholdText = `${qCpuCompact}; ${qWallCompact}; Heap ${qHeap.compact}; AB ${qAb.compact}`;
+    deployedQueuedBehaviorText = `${ipcCompact}; ${concCompact}`;
+    deployedQueuedNotesText = `Real queued worker (\`tasks/probeWorker\`)${smoke?.ok && Number.isFinite(smoke.ctxDispatchLatencyMs) ? `, dispatch ${formatMsOrSec(smoke.ctxDispatchLatencyMs)}` : ''}${wallNotesTag}`;
+  }
+
+  // --- Group B: tasks.enqueue & Concurrency ---
+  section10Lines.push('');
+  section10Lines.push('#### Group B — `tasks.enqueue` & Concurrency Limits');
+  section10Lines.push(`- **Queued Task Concurrency (20 simultaneous slots)**: ${concDetail}`);
+
+  const pr = el?.perRunCap && typeof el.perRunCap === 'object' ? el.perRunCap : null;
+  let perRunCompact = 'per-run n/a';
+  let perRunDetail = 'Not measured.';
+  if (pr) {
+    const seq = pr.sequential && typeof pr.sequential === 'object' ? pr.sequential : {};
+    const par = pr.parallel && typeof pr.parallel === 'object' ? pr.parallel : {};
+    if (pr.confirmedCapAt10) {
+      perRunCompact = '10/run confirmed';
+      perRunDetail = `Confirmed **10 enqueues/run** (sequential: 10 succeeded, 11th failed with \`${formatErrorText(seq.error)}\`; parallel 12: ${formatNumber(par.succeeded)} succeeded / ${formatNumber(par.failed)} failed).`;
+    } else if (Number.isFinite(pr.perRunCap)) {
+      perRunCompact = `${formatNumber(pr.perRunCap)}/run`;
+      perRunDetail = `Capped at **${formatNumber(pr.perRunCap)}/run** (sequential first fail #${formatNumber(seq.firstFailedAt)}: \`${formatErrorText(seq.error)}\`; parallel ${formatNumber(par.requested)}: ${formatNumber(par.succeeded)} ok / ${formatNumber(par.failed)} failed).`;
+    } else {
+      perRunCompact = `≥ ${formatNumber(seq.succeeded)}/run`;
+      perRunDetail = `Sequential ${formatNumber(seq.succeeded)}/${formatNumber(seq.requested)} ok; parallel ${formatNumber(par.succeeded)}/${formatNumber(par.requested)} ok${seq.error ? ` (\`${formatErrorText(seq.error)}\`)` : ''}.`;
+    }
+  }
+  section10Lines.push(`- **Per-Run Enqueue Cap**: ${perRunDetail}`);
+
+  const pb = formatDeployedByteLimit(el?.payloadBytes);
+  section10Lines.push(`- **\`tasks.enqueue\` Payload JSON Size**: ${pb.detail}.`);
+
+  const db = el?.delayBoundary && typeof el.delayBoundary === 'object' ? el.delayBoundary : null;
+  let delayCompact = '24 h delay n/a';
+  let delayDetail = 'Not measured.';
+  if (db) {
+    if (db.maxDelaySecondsConfirmed) {
+      delayCompact = '86,400 s confirmed';
+      delayDetail = `Confirmed **86,400 s (24 h)** ceiling: \`delay: 86,400\` passed; \`delay: 86,401\` rejected (\`${formatErrorText(db.delay86401?.error)}\`); \`at: now + 86,405 s\` rejected (\`${formatErrorText(db.atPlus86405?.error)}\`).`;
+    } else {
+      delayCompact = `86,400s=${db.delay86400?.ok ? 'ok' : 'fail'}/86,401s=${db.delay86401?.ok ? 'ok' : 'fail'}`;
+      delayDetail = `\`delay: 86,400\`=${db.delay86400?.ok ? 'pass' : `fail (\`${formatErrorText(db.delay86400?.error)}\`)`}; \`delay: 86,401\`=${db.delay86401?.ok ? 'pass' : `rejected (\`${formatErrorText(db.delay86401?.error)}\`)`}; \`at + 86,405 s\`=${db.atPlus86405?.ok ? 'pass' : `rejected (\`${formatErrorText(db.atPlus86405?.error)}\`)`}.`;
+    }
+  }
+  section10Lines.push(`- **24 h Delay / \`at\` Boundary**: ${delayDetail}`);
+
+  const qd = el?.queueDepth && typeof el.queueDepth === 'object' ? el.queueDepth : null;
+  let qdCompact = 'queue depth n/a';
+  let qdDetail = 'Not measured.';
+  if (qd) {
+    const throttleCompact = qd.throttledByManageRun ? ' [throttledByManageRun]' : '';
+    const throttleDetail = qd.throttledByManageRun
+      ? ' **Note:** hit `/manage/run` HTTP 429 rate-limiting (`throttledByManageRun: true`), so this reflects driver throttling rather than a confirmed queue-depth cap.'
+      : '';
+    if (qd.limitConfirmed) {
+      qdCompact = `queue depth ${formatNumber(qd.enqueuedInTest)} (peak ${formatNumber(qd.maxObservedPending)})${throttleCompact}`;
+      qdDetail = `Confirmed cap after **${formatNumber(qd.enqueuedInTest)}** enqueued (peak pending **${formatNumber(qd.maxObservedPending)}**, final pending ${formatNumber(qd.finalPending)}, delay ${formatNumber(qd.delaySeconds)} s) — error: \`${formatErrorText(qd.firstTaskError)}\`.${throttleDetail}`;
+    } else {
+      qdCompact = `queue depth ≥ ${formatNumber(qd.enqueuedInTest)} (peak ${formatNumber(qd.maxObservedPending)})${throttleCompact}`;
+      const rpcErrNote = qd.rpcError ? `, RPC error: \`${formatErrorText(qd.rpcError)}\`` : '';
+      qdDetail = `Lower bound: **≥ ${formatNumber(qd.enqueuedInTest)}** enqueued (peak pending **${formatNumber(qd.maxObservedPending)}**, cap ${formatNumber(qd.maxDepthCap)}, stop: \`${qd.stopReason ?? 'cap-reached'}\`${rpcErrNote}).${throttleDetail}`;
+    }
+  }
+  section10Lines.push(`- **Bounded Pending Queue Depth**: ${qdDetail}`);
+
+  // --- Group C: Schedules ---
+  section10Lines.push('');
+  section10Lines.push('#### Group C — Cron Schedules (`tgcloud.jsonc` / `/manage/deploy`)');
+
+  const schedCount = formatDeployedCountLimit(sc?.maxCount, {
+    passKey: 'maxPassedCount',
+    failKey: 'minFailedCount',
+    noun: 'schedules',
+  });
+  const schedInput = formatDeployedByteLimit(sc?.maxInputBytes);
+  const snb = sc?.nameLengthBoundary && typeof sc.nameLengthBoundary === 'object' ? sc.nameLengthBoundary : null;
+  let schedNameCompact = 'name n/a';
+  let schedNameDetail = 'Not measured.';
+  if (snb) {
+    if (snb.confirmedBoundary64) {
+      schedNameCompact = '64 chars pass / 65 fail';
+      schedNameDetail = `Confirmed **64-char** cap: 64 chars passed, 65 chars rejected (\`${formatErrorText(snb.at65?.error)}\`).`;
+    } else {
+      schedNameCompact = `64=${snb.at64?.ok ? 'ok' : 'fail'}/65=${snb.at65?.ok ? 'ok' : 'fail'}`;
+      schedNameDetail = `64 chars=${snb.at64?.ok ? 'pass' : `fail (\`${formatErrorText(snb.at64?.error)}\`)`}; 65 chars=${snb.at65?.ok ? 'pass' : `rejected (\`${formatErrorText(snb.at65?.error)}\`)`}.`;
+    }
+  }
+  section10Lines.push(`- **Max Schedule Count**: ${schedCount.detail}.`);
+  section10Lines.push(`- **Max Schedule \`input\` JSON Size**: ${schedInput.detail}.`);
+  section10Lines.push(`- **Schedule Name Length**: ${schedNameDetail}`);
+  if (sc?.reset && sc.reset.ok === false) {
+    section10Lines.push(`- **Schedule Reset Warning**: Failed to clear probe schedules (\`${formatErrorText(sc.reset.error)}\`).`);
+  }
+
+  deployedEnqueueThresholdText = `payload ${pb.compact}; ${perRunCompact}; ${delayCompact}; ${qdCompact}`;
+  deployedEnqueueBehaviorText = `schedules: count ${schedCount.compact}; input ${schedInput.compact}; name ${schedNameCompact}`;
+  deployedEnqueueNotesText = qd?.throttledByManageRun
+    ? 'Queue depth lower bound stopped by `/manage/run` HTTP 429 (`throttledByManageRun`)'
+    : 'Deployed `tasks.enqueue` & `POST /manage/deploy` schedule caps';
+
+  // --- Group D: Deploy Bundle & Static Mini App ---
+  section10Lines.push('');
+  section10Lines.push('#### Group D — Deploy Bundle & Static Mini App Hosting');
+
+  const sm = bs?.singleModuleCap && typeof bs.singleModuleCap === 'object' ? bs.singleModuleCap : null;
+  let singleModCompact = '1-mod n/a';
+  let singleModDetail = 'Not measured.';
+  if (sm) {
+    const b1 = Number.isFinite(sm.at1MiB?.bytes) ? sm.at1MiB.bytes : MiB;
+    const b2 = Number.isFinite(sm.at1MiBPlus1?.bytes) ? sm.at1MiBPlus1.bytes : MiB + 1;
+    const pair = formatBytePair(b1, b2);
+    if (sm.confirmed1MiBCap) {
+      singleModCompact = `${pair.pass} pass / ${pair.fail} fail`;
+      singleModDetail = `Confirmed exact **1 MiB** cap: ${formatDetailBytes(b1, pair.pass)} passed / ${formatDetailBytes(b2, pair.fail)} rejected (\`${formatErrorText(sm.at1MiBPlus1?.error)}\`).`;
+    } else {
+      singleModCompact = `${pair.pass}=${sm.at1MiB?.ok ? 'ok' : 'fail'}/${pair.fail}=${sm.at1MiBPlus1?.ok ? 'ok' : 'fail'}`;
+      singleModDetail = `${formatDetailBytes(b1, pair.pass)}=${sm.at1MiB?.ok ? 'pass' : `fail (\`${formatErrorText(sm.at1MiB?.error)}\`)`}; ${formatDetailBytes(b2, pair.fail)}=${sm.at1MiBPlus1?.ok ? 'pass' : `fail (\`${formatErrorText(sm.at1MiBPlus1?.error)}\`)`}.`;
+    }
+  }
+  const modCount = formatDeployedCountLimit(bs?.maxModuleCount, {
+    passKey: 'maxPassedTotalModules',
+    failKey: 'minFailedTotalModules',
+    noun: 'modules',
+  });
+  const totalBundle = formatDeployedByteLimit(bs?.maxTotalBundleSize, {
+    passKey: 'maxPassedTotalBytes',
+    failKey: 'minFailedTotalBytes',
+  });
+  const staticSingle = formatDeployedByteLimit(bs?.staticSingleFileSize, {
+    passKey: 'maxPassedBytes',
+    failKey: 'minFailedBytes',
+    capBytesKey: 'capBytes',
+    stageKey: 'rejectionStage',
+  });
+  const staticFiles = formatDeployedCountLimit(bs?.staticFileCount, {
+    passKey: 'maxPassedFiles',
+    failKey: 'minFailedFiles',
+    noun: 'files',
+    stageKey: 'rejectionStage',
+  });
+  const staticTotal = formatDeployedByteLimit(bs?.staticTotalSiteSize, {
+    passKey: 'maxPassedBytes',
+    failKey: 'minFailedBytes',
+    capBytesKey: 'capBytes',
+    stageKey: 'rejectionStage',
+  });
+
+  const bundleMeta = bs?.maxTotalBundleSize && typeof bs.maxTotalBundleSize === 'object'
+    ? ` (base modules: ${formatBytesHuman(bs.maxTotalBundleSize.baseBytes ?? 0)}${Number.isFinite(bs.maxTotalBundleSize.refinementStepBytes) ? `, ${formatBytesHuman(bs.maxTotalBundleSize.refinementStepBytes)} step` : ''})`
+    : '';
+  const staticSingleMeta = Number.isFinite(bs?.staticSingleFileSize?.refinementGranularityBytes)
+    ? ` (${formatStrideLabel(bs.staticSingleFileSize.refinementGranularityBytes)} granularity)`
+    : '';
+  const staticFilesMeta = Number.isFinite(bs?.staticFileCount?.totalBlobUploads)
+    ? ` (${formatNumber(bs.staticFileCount.totalBlobUploads)} blob upload(s))`
+    : '';
+  const staticTotalMeta = bs?.staticTotalSiteSize && !bs.staticTotalSiteSize.skipped && Number.isFinite(bs.staticTotalSiteSize.chunkSizeBytes)
+    ? ` (chunk size ${formatBytesHuman(bs.staticTotalSiteSize.chunkSizeBytes)})`
+    : '';
+
+  section10Lines.push(`- **Single JS Module Size Cap**: ${singleModDetail}`);
+  section10Lines.push(`- **Max JS Module Count**: ${modCount.detail}.`);
+  section10Lines.push(`- **Max Total JS Bundle Size**: ${totalBundle.detail}${bundleMeta}.`);
+  section10Lines.push(`- **Static Mini App Single-File Size**: ${staticSingle.detail}${staticSingleMeta}.`);
+  section10Lines.push(`- **Static Mini App File Count**: ${staticFiles.detail}${staticFilesMeta}.`);
+  section10Lines.push(`- **Static Mini App Total Site Size**: ${staticTotal.detail}${staticTotalMeta}.`);
+  if (bs?.reset && bs.reset.ok === false) {
+    section10Lines.push(`- **Bundle/Static Reset Warning**: Failed to reset probe modules/static (\`${formatErrorText(bs.reset.error)}\`).`);
+  }
+
+  deployedBundleThresholdText = `1-mod ${singleModCompact}; mods ${modCount.compact}; bundle ${totalBundle.compact}`;
+  deployedBundleBehaviorText = `static file ${staticSingle.compact}; count ${staticFiles.compact}; site ${staticTotal.compact}`;
+  deployedBundleNotesText = 'Stages `[prepare|upload|deploy]` mark where static limits reject';
+
+  deployedDetailSection = section10Lines.join('\n');
 }
 
 // --- Provenance Header ---
@@ -1165,6 +1928,50 @@ const sqliteCleanupLine = storageState
 const kvCleanupLine = kvState
   ? `- Persistent KV state (\`reports/kv-state.json\`): **${kvState.cleaned ? 'confirmed cleaned (verify-empty passed)' : 'WARNING — cleanup not confirmed'}** (prefix \`${kvState.prefix ?? 'unknown'}\`).`
   : '- Persistent KV state (`reports/kv-state.json`): not present in this run.';
+
+let deployedCleanupLine;
+if (deployedState && typeof deployedState === 'object') {
+  const statusText = deployedState.cleaned ? 'confirmed cleaned' : 'WARNING — cleanup not confirmed';
+  const detailParts = [`prefix \`${deployedState.kvPrefix ?? 'unknown'}\``];
+  const ver = deployedState.verification && typeof deployedState.verification === 'object' ? deployedState.verification : null;
+  if (ver) {
+    const rem = Array.isArray(ver.remainingProbeModules) ? ver.remainingProbeModules.length : null;
+    detailParts.push(
+      rem !== null
+        ? `${rem} probe module(s) remaining`
+        : `verification=${ver.ok ? 'ok' : `failed (${formatErrorText(ver.error)})`}`,
+    );
+  }
+  if (typeof deployedState.backupUsed === 'boolean') {
+    detailParts.push(`backup ${deployedState.backupUsed ? 'restored' : 'not used'}`);
+  }
+  if (typeof deployedState.backupRemoved === 'boolean') {
+    detailParts.push(`temp backup ${deployedState.backupRemoved ? 'removed' : 'retained'}`);
+  }
+  if (deployedState.staticFallbackUsed) {
+    detailParts.push('WARNING: static restore fallback (`static: { hash: false }`) used');
+  }
+  const warnList = Array.isArray(deployedState.warnings)
+    ? deployedState.warnings.filter(Boolean).map(w => formatErrorText(w))
+    : [];
+  const errList = Array.isArray(deployedState.cleanupErrors)
+    ? deployedState.cleanupErrors.filter(Boolean).map(e => `${e && typeof e === 'object' && e.step ? `${e.step}: ` : ''}${formatErrorText(e)}`)
+    : [];
+  const suffixParts = [];
+  if (warnList.length > 0) suffixParts.push(`Warnings: ${warnList.join('; ')}`);
+  if (errList.length > 0) suffixParts.push(`Errors: ${errList.join('; ')}`);
+  deployedCleanupLine = `- Deployed Phase 2 state (\`reports/deployed-state.json\`): **${statusText}** (${detailParts.join('; ')}).${suffixParts.length > 0 ? ` ${suffixParts.join(' ')}` : ''}`;
+} else if (deployedLimits?.cleanup && typeof deployedLimits.cleanup === 'object') {
+  const cl = deployedLimits.cleanup;
+  const statusText = cl.cleaned ? 'confirmed cleaned' : 'WARNING — cleanup not confirmed';
+  const extra = [];
+  if (cl.staticFallbackUsed) extra.push('WARNING: static restore fallback (`static: { hash: false }`) used');
+  const warnList = Array.isArray(cl.warnings) ? cl.warnings.filter(Boolean).map(w => formatErrorText(w)) : [];
+  if (warnList.length > 0) extra.push(`Warnings: ${warnList.join('; ')}`);
+  deployedCleanupLine = `- Deployed Phase 2 state (\`reports/deployed-state.json\`): file not present; \`deployed-limits.json\` reports **${statusText}**${extra.length > 0 ? ` (${extra.join('; ')})` : ''}.`;
+} else {
+  deployedCleanupLine = '- Deployed Phase 2 state (`reports/deployed-state.json`): not present in this run.';
+}
 
 // Generate synthesized report markdown
 const reportMarkdown = `# Telegram Serverless Resource Limits & Capacity Report
@@ -1193,6 +2000,9 @@ The following matrix benchmarks the measured boundaries of the Telegram Serverle
 | **Persistent KV (\`sdk/kv\`)** | ${kvThresholdText} | ${kvBehaviorText} | ${kvComparisonText} | ${kvSource} |
 | **Background Tasks (\`tasks/\`)** | ${tasksThresholdText} | ${tasksBehaviorText} | ${tasksComparisonText} | ${tasksSource} |
 | **Sandbox & \`/manage/run\`** | ${sandboxThresholdText} | ${sandboxBehaviorText} | ${sandboxComparisonText} | ${sandboxSource} |
+| **Queued Tasks (Deployed \`tasks/\`)** | ${deployedQueuedThresholdText} | ${deployedQueuedBehaviorText} | ${deployedQueuedNotesText} | ${deployedQueuedSource} |
+| **\`tasks.enqueue\` & Schedules (Deployed)** | ${deployedEnqueueThresholdText} | ${deployedEnqueueBehaviorText} | ${deployedEnqueueNotesText} | ${deployedEnqueueSource} |
+| **Deploy Bundle & Static Mini App** | ${deployedBundleThresholdText} | ${deployedBundleBehaviorText} | ${deployedBundleNotesText} | ${deployedBundleSource} |
 
 ---
 
@@ -1239,11 +2049,15 @@ ${tasksDetailSection}
 ### 9. Sandbox, \`/manage/run\`, Logging & Outbound \`fetch\` Limits
 ${sandboxDetailSection}
 
+### 10. Deployed Platform Limits (Phase 2)
+${deployedDetailSection}
+
 ---
 
 ## Safety & Cleanup Verification
 ${sqliteCleanupLine}
 ${kvCleanupLine}
+${deployedCleanupLine}
 `;
 
 await mkdir(path.dirname(outputPath), { recursive: true });

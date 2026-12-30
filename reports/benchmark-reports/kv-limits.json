@@ -1,0 +1,558 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T10:51:42.244Z",
+  "appId": "app8879561365",
+  "prefix": "__tg_probe_fdd9f309bd66:",
+  "boundaries": {
+    "keySize": {
+      "passed128": true,
+      "passed129": false,
+      "error129": {
+        "name": "KvError",
+        "message": "kv.set failed [LIMIT_EXCEEDED]: Key must be at most 128 chars",
+        "type": "LIMIT_EXCEEDED",
+        "description": "Key must be at most 128 chars",
+        "parameters": {
+          "limit": "key_size",
+          "max": 128
+        }
+      }
+    },
+    "valueSize": {
+      "largestPassingAsciiBytes": 65536,
+      "smallestFailingAsciiBytes": 65537,
+      "errorAtFailure": {
+        "name": "KvError",
+        "message": "kv.set failed [LIMIT_EXCEEDED]: value is too large",
+        "type": "LIMIT_EXCEEDED",
+        "description": "value is too large",
+        "parameters": {
+          "limit": "value_size",
+          "max": 65536
+        }
+      },
+      "encodingCheck": {
+        "unit": "utf8-bytes",
+        "utf8AtMax": {
+          "startedAt": 1798540652327,
+          "kind": "kv",
+          "action": "value-size",
+          "jsonBytes": 65536,
+          "encoding": "utf8",
+          "utf16JsonLength": 21848,
+          "utf8JsonBytes": 65536,
+          "ok": true,
+          "verified": true,
+          "error": null
+        },
+        "utf8OverMax": {
+          "startedAt": 1798540660037,
+          "kind": "kv",
+          "action": "value-size",
+          "jsonBytes": 65537,
+          "encoding": "utf8",
+          "utf16JsonLength": 21847,
+          "utf8JsonBytes": 65537,
+          "ok": false,
+          "verified": false,
+          "error": {
+            "name": "KvError",
+            "message": "kv.set failed [LIMIT_EXCEEDED]: value is too large",
+            "type": "LIMIT_EXCEEDED",
+            "description": "value is too large",
+            "parameters": {
+              "limit": "value_size",
+              "max": 65536
+            }
+          }
+        },
+        "utf16AtMax": null,
+        "utf16OverMax": null
+      }
+    },
+    "ttl": {
+      "passed0": false,
+      "error0": {
+        "name": "TypeError",
+        "message": "kv.set: ttl must be a positive integer number of seconds",
+        "type": null,
+        "description": null,
+        "parameters": null
+      },
+      "passed2592000": true,
+      "passed2592001": false,
+      "error2592001": {
+        "name": "KvError",
+        "message": "kv.set failed [LIMIT_EXCEEDED]: ttl must not exceed 30 days",
+        "type": "LIMIT_EXCEEDED",
+        "description": "ttl must not exceed 30 days",
+        "parameters": {
+          "limit": "ttl",
+          "max": 2592000
+        }
+      }
+    },
+    "getManyCount": {
+      "passed100": true,
+      "passed101": false,
+      "error101": {
+        "name": "KvError",
+        "message": "kv.get failed [LIMIT_EXCEEDED]: Too many keys in one get",
+        "type": "LIMIT_EXCEEDED",
+        "description": "Too many keys in one get",
+        "parameters": {
+          "limit": "keys_per_get",
+          "max": 100
+        }
+      }
+    },
+    "ops": {
+      "startedAt": 1798540702525,
+      "kind": "kv",
+      "action": "ops",
+      "ok": true,
+      "results": {
+        "setGet": true,
+        "addExisting": true,
+        "addNew": true,
+        "replaceExisting": true,
+        "replaceMissing": true,
+        "counters": true,
+        "compareAndSwap": true,
+        "bigInt": true,
+        "consistentGet": true,
+        "listFound": true,
+        "entriesFound": true,
+        "delete": true
+      },
+      "error": null
+    },
+    "listLimit": {
+      "passed1000": true,
+      "passed1001": false,
+      "error1001": {
+        "name": "KvError",
+        "message": "kv.list failed [INVALID_REQUEST]: limit must be an integer between 1 and 1000",
+        "type": "INVALID_REQUEST",
+        "description": "limit must be an integer between 1 and 1000",
+        "parameters": {}
+      }
+    },
+    "entriesLimit": {
+      "passed100": true,
+      "passed101": false,
+      "error101": {
+        "name": "KvError",
+        "message": "kv.entries failed [INVALID_REQUEST]: limit must be an integer between 1 and 100",
+        "type": "INVALID_REQUEST",
+        "description": "limit must be an integer between 1 and 100",
+        "parameters": {}
+      }
+    }
+  },
+  "entriesSmallValueProbe": {
+    "startedAt": 1798540788768,
+    "kind": "kv",
+    "action": "entries-page-probe",
+    "subPrefix": "e_",
+    "requestedLimit": 100,
+    "returnedEntries": 100,
+    "returnedKeyBytes": 2790,
+    "returnedValueJsonBytes": 1638400,
+    "returnedTotalBytes": 1641190,
+    "hasCursor": false,
+    "rateLimited": false,
+    "retryAfter": null,
+    "ok": true,
+    "error": null,
+    "valueBytesEach": 16384,
+    "totalStoredKeysAtProbe": 100,
+    "truncated": false
+  },
+  "entriesPageProbe": {
+    "ok": true,
+    "requestedLimit": 31,
+    "returnedEntries": 31,
+    "returnedTotalBytes": 2032493,
+    "hasCursor": true,
+    "totalStoredKeysAtProbe": 112,
+    "smallestFailingLimit": 32,
+    "errorAtNextLimit": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0014107227325,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0014107227325,
+          "log": []
+        }
+      }
+    }
+  },
+  "entriesLimitSweep": {
+    "totalStoredKeysAtProbe": 112,
+    "truncatedObserved": false,
+    "largestPassingLimit": 31,
+    "smallestFailingLimit": 32,
+    "largestPassingReturnedEntries": 31,
+    "largestPassingTotalBytes": 2032493,
+    "hasCursorAtLargestPass": true,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0014107227325,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0014107227325,
+          "log": []
+        }
+      }
+    },
+    "runs": [
+      {
+        "limit": 10,
+        "ok": true,
+        "returnedEntries": 10,
+        "returnedTotalBytes": 655645,
+        "hasCursor": true,
+        "serverMs": 19.255399703979,
+        "error": null
+      },
+      {
+        "limit": 20,
+        "ok": true,
+        "returnedEntries": 20,
+        "returnedTotalBytes": 1311290,
+        "hasCursor": true,
+        "serverMs": 27.591466903687,
+        "error": null
+      },
+      {
+        "limit": 31,
+        "ok": true,
+        "returnedEntries": 31,
+        "returnedTotalBytes": 2032493,
+        "hasCursor": true,
+        "serverMs": 34.887790679932,
+        "error": null
+      },
+      {
+        "limit": 32,
+        "ok": false,
+        "returnedEntries": null,
+        "returnedTotalBytes": null,
+        "hasCursor": null,
+        "serverMs": 3001.4107227325,
+        "error": {
+          "message": "Terminated: Wall timer exceeded",
+          "type": "CODE_RUN_FAILED",
+          "code": 400,
+          "httpStatus": 400,
+          "parameters": {
+            "time": 3.0014107227325,
+            "log": []
+          },
+          "rawEnvelope": {
+            "ok": false,
+            "description": "Terminated: Wall timer exceeded",
+            "error_code": 400,
+            "error_type": "CODE_RUN_FAILED",
+            "parameters": {
+              "time": 3.0014107227325,
+              "log": []
+            }
+          }
+        }
+      }
+    ]
+  },
+  "getManyPayload": {
+    "limitHit": true,
+    "maxTestedKeys": 100,
+    "startIndex": 0,
+    "largestPassingKeys": 31,
+    "largestPassingHits": 31,
+    "largestPassingCombinedBytes": 2032474,
+    "largestPassingValueBytes": 2031616,
+    "smallestFailingKeys": 32,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.00172996521,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.00172996521,
+          "log": []
+        }
+      }
+    }
+  },
+  "getManyExactBytes": {
+    "baseCount": 31,
+    "baseKeyPrefix": "s_",
+    "limitHit": true,
+    "granularityBytes": 64,
+    "largestPassingVarBytes": 65216,
+    "smallestFailingVarBytes": 65280,
+    "largestPassingCombinedBytes": 2097719,
+    "largestPassingValueBytes": 2096832,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0013921260834,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0013921260834,
+          "log": []
+        }
+      }
+    }
+  },
+  "ipcByteVsCount": {
+    "skipped": false,
+    "valueBytes": 32768,
+    "targetKeys": 64,
+    "keysWritten": 64,
+    "limitHit": true,
+    "maxTestedKeys": 64,
+    "startIndex": 0,
+    "largestPassingKeys": 63,
+    "largestPassingHits": 63,
+    "largestPassingCombinedBytes": 2066138,
+    "largestPassingValueBytes": 2064384,
+    "smallestFailingKeys": 64,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0012903213501,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0012903213501,
+          "log": []
+        }
+      }
+    }
+  },
+  "storage": {
+    "limitConfirmed": false,
+    "stoppedReason": "time-cap",
+    "maxMiBCap": 128,
+    "maxSecondsCap": 600,
+    "ttlSeconds": 3600,
+    "elapsedSeconds": 770.53,
+    "valueBytesUsed": 65536,
+    "keysWritten": 577,
+    "mainKeysWritten": 576,
+    "refinedKeysWritten": 0,
+    "sentinelCreated": true,
+    "totalKeyBytes": 16625,
+    "totalValueJsonBytes": 37748752,
+    "totalCombinedBytes": 37765377,
+    "ambiguousBatches": 0,
+    "firstFailure": null,
+    "overwriteFull": null,
+    "cleaned": true
+  },
+  "rateLimits": {
+    "consistent": {
+      "mode": "consistent",
+      "invocations": 2,
+      "attempts": 2000,
+      "succeeded": 1000,
+      "budgetMs": 1800,
+      "elapsedSeconds": 15.35,
+      "rateLimited": false,
+      "retryAfter": null,
+      "crossBucket": null,
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "clockFrozenAcrossAwait": false,
+      "stoppedReason": "time-cap",
+      "ok": true,
+      "error": null
+    },
+    "list": {
+      "mode": "list",
+      "invocations": 1,
+      "attempts": 2000,
+      "succeeded": 101,
+      "budgetMs": 1800,
+      "elapsedSeconds": 6.14,
+      "rateLimited": true,
+      "retryAfter": 1,
+      "crossBucket": {
+        "consistent": {
+          "ok": true,
+          "rateLimited": false,
+          "retryAfter": null,
+          "error": null
+        },
+        "entries": {
+          "ok": false,
+          "rateLimited": true,
+          "retryAfter": 1,
+          "error": {
+            "name": "KvError",
+            "message": "kv.entries failed [RATE_LIMITED]: Rate limit exceeded: retry after 1",
+            "type": "RATE_LIMITED",
+            "description": "Rate limit exceeded: retry after 1",
+            "parameters": {
+              "retry_after": 1
+            }
+          }
+        }
+      },
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "clockFrozenAcrossAwait": false,
+      "stoppedReason": "rate_limited",
+      "ok": true,
+      "error": {
+        "name": "KvError",
+        "message": "kv.list failed [RATE_LIMITED]: Rate limit exceeded: retry after 1",
+        "type": "RATE_LIMITED",
+        "description": "Rate limit exceeded: retry after 1",
+        "parameters": {
+          "retry_after": 1
+        }
+      }
+    },
+    "entries": {
+      "mode": "entries",
+      "invocations": 1,
+      "attempts": 2000,
+      "succeeded": 71,
+      "budgetMs": 1800,
+      "elapsedSeconds": 5.08,
+      "rateLimited": true,
+      "retryAfter": 1,
+      "crossBucket": {
+        "consistent": {
+          "ok": true,
+          "rateLimited": false,
+          "retryAfter": null,
+          "error": null
+        },
+        "list": {
+          "ok": false,
+          "rateLimited": true,
+          "retryAfter": 1,
+          "error": {
+            "name": "KvError",
+            "message": "kv.list failed [RATE_LIMITED]: Rate limit exceeded: retry after 1",
+            "type": "RATE_LIMITED",
+            "description": "Rate limit exceeded: retry after 1",
+            "parameters": {
+              "retry_after": 1
+            }
+          }
+        }
+      },
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "clockFrozenAcrossAwait": false,
+      "stoppedReason": "rate_limited",
+      "ok": true,
+      "error": {
+        "name": "KvError",
+        "message": "kv.entries failed [RATE_LIMITED]: Rate limit exceeded: retry after 1",
+        "type": "RATE_LIMITED",
+        "description": "Rate limit exceeded: retry after 1",
+        "parameters": {
+          "retry_after": 1
+        }
+      }
+    }
+  },
+  "opLimits": {
+    "get": {
+      "startedAt": 1798541488030,
+      "endedAt": 1798541488665,
+      "elapsedMs": 635,
+      "clockAdvanced": true,
+      "clockFrozenAcrossAwait": false,
+      "kind": "kv",
+      "action": "op-limit",
+      "op": "get",
+      "concurrency": 10,
+      "maxOps": 2000,
+      "budgetMs": 1800,
+      "attempted": 2000,
+      "succeeded": 2000,
+      "rateLimited": false,
+      "limitExceeded": false,
+      "retryAfter": null,
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "ok": true,
+      "error": null
+    },
+    "set": {
+      "startedAt": 1798541494593,
+      "endedAt": 1798541495244,
+      "elapsedMs": 651,
+      "clockAdvanced": true,
+      "clockFrozenAcrossAwait": false,
+      "kind": "kv",
+      "action": "op-limit",
+      "op": "set",
+      "concurrency": 10,
+      "maxOps": 2000,
+      "budgetMs": 1800,
+      "attempted": 2000,
+      "succeeded": 2000,
+      "rateLimited": false,
+      "limitExceeded": false,
+      "retryAfter": null,
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "ok": true,
+      "error": null
+    }
+  }
+}

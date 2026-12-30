@@ -1,9 +1,14 @@
 import {
   requestProbe as defaultRequestProbe,
   requestTasksStatus as defaultRequestTasksStatus,
+  requestGetState as defaultRequestGetState,
+  requestBatchDeploy as defaultRequestBatchDeploy,
+  requestPrepareStatic as defaultRequestPrepareStatic,
+  requestUploadStaticBlob as defaultRequestUploadStaticBlob,
   printProbe as defaultPrintProbe,
   probeAppId as defaultProbeAppId,
 } from './rpc.mjs';
+import { runDeployedPhase, cleanupDeployedPhase } from './features/deployed/index.mjs';
 import { getInstalledCliVersion } from './cli-version.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -43,9 +48,26 @@ function isWallTimerError(result) {
   return /Wall timer exceeded/i.test(`${result.error ?? ''} ${result.rawEnvelope?.description ?? ''}`);
 }
 
+function isMemoryLimitError(result) {
+  if (!result) return false;
+  const topText = `${result.errorType ?? ''} ${result.error ?? ''} ${result.rawEnvelope?.description ?? ''}`;
+  if (!result.ok && /memory\s+limit|out\s+of\s+memory|heap\s+limit|array\s*buffer\s+allocation/i.test(topText)) {
+    return true;
+  }
+  const valErr = result.value?.error;
+  if (valErr) {
+    const innerText = `${valErr.name ?? ''} ${valErr.message ?? ''}`;
+    if (/memory\s+limit|out\s+of\s+memory|heap\s+limit|array\s*buffer\s+allocation|invalid\s+string\s+length/i.test(innerText)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function classifyFetchOutcome(res) {
   if (!res) return 'error';
   if (isWallTimerError(res)) return 'wall_timer_exceeded';
+  if (isMemoryLimitError(res)) return 'memory_limit_exceeded';
   if (!res.ok) return 'platform_rejection';
   const val = res.value;
   if (!val) return 'error';
@@ -100,6 +122,32 @@ async function readJsonIfExists(filePath) {
   }
 }
 
+async function readStateFileForCleanup(filePath) {
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    try {
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return {
+          exists: true,
+          data: null,
+          parseError: new Error(`Invalid state object in ${filePath}`),
+        };
+      }
+      return { exists: true, data, parseError: null };
+    } catch (error) {
+      return {
+        exists: true,
+        data: null,
+        parseError: new Error(`Malformed JSON in ${filePath}: ${error.message}`),
+      };
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') return { exists: false, data: null, parseError: null };
+    return { exists: true, data: null, parseError: error };
+  }
+}
+
 async function writeJson(filePath, data) {
   const dir = path.dirname(filePath);
   await mkdir(dir, { recursive: true });
@@ -118,19 +166,44 @@ export async function runPhase(
   {
     args = [],
     reportsDir = 'reports',
+    tempDir,
     requestProbe = defaultRequestProbe,
     requestTasksStatus = defaultRequestTasksStatus,
+    requestGetState = defaultRequestGetState,
+    requestBatchDeploy = defaultRequestBatchDeploy,
+    requestPrepareStatic = defaultRequestPrepareStatic,
+    requestUploadStaticBlob = defaultRequestUploadStaticBlob,
     probeAppId = defaultProbeAppId,
     printProbe = defaultPrintProbe,
     log = (line) => console.log(line),
     sleep = (ms) => delay(ms),
-    now = () => performance.now(),
+    now: injectedNow,
     env = process.env,
+    ...extraOptions
   } = {},
 ) {
+  const now = injectedNow ?? (() => performance.now());
   const storageStatePath = path.join(reportsDir, 'storage-state.json');
   const kvStatePath = path.join(reportsDir, 'kv-state.json');
+  const deployedStatePath = path.join(reportsDir, 'deployed-state.json');
   const reportPath = (filename) => path.join(reportsDir, filename);
+  const deployedOptions = {
+    ...extraOptions,
+    reportsDir,
+    ...(tempDir !== undefined ? { tempDir } : {}),
+    requestProbe,
+    requestTasksStatus,
+    requestGetState,
+    requestBatchDeploy,
+    requestPrepareStatic,
+    requestUploadStaticBlob,
+    probeAppId,
+    printProbe,
+    log,
+    sleep,
+    ...(injectedNow !== undefined ? { now: injectedNow } : {}),
+    env,
+  };
 
   async function cleanupStorage(state) {
     assert.equal(state.appId, await probeAppId(), 'Storage probe belongs to another bot');
@@ -149,7 +222,7 @@ export async function runPhase(
   }
 
   async function deleteRangeAdaptive(kind, prefix, keyPrefix, totalKeys, extraSuffixes = []) {
-    const batchSizes = [50, 25, 10, 5, 1];
+    const batchSizes = [250, 100, 50, 25, 10, 5, 1];
     let sizeIdx = 0;
     let cursor = 0;
     let totalDeleted = 0;
@@ -303,7 +376,7 @@ export async function runPhase(
     let low = 0;
     let high = null;
     let highError = null;
-    for (const jsonBytes of [1024, 16_384, 64_000, 65_536, 131_072]) {
+    for (const jsonBytes of [1024, 16_384, 65_536, 65_537, 131_072]) {
       const res = await requestProbe({ kind, action: 'value-size', prefix, jsonBytes, encoding: 'ascii' });
       printProbe(res);
       if (res.ok && res.value?.ok) {
@@ -866,7 +939,7 @@ export async function runPhase(
       textCheck,
     };
 
-    // 4. db.all() max tiny rows (early-stop + 1,000-row binary search)
+    // 4. db.all() max tiny rows (early-stop + 1-row binary search)
     let rowLow = 0;
     let rowHigh = null;
     let rowError = null;
@@ -882,7 +955,7 @@ export async function runPhase(
       }
     }
     if (rowLow > 0 && rowHigh !== null) {
-      while (rowHigh - rowLow > 1_000) {
+      while (rowHigh - rowLow > 1) {
         const mid = rowLow + Math.floor((rowHigh - rowLow) / 2);
         const r = await requestProbe({ kind: 'sql-limits', action: 'all-rows', rows: mid });
         printProbe(r);
@@ -1001,7 +1074,6 @@ export async function runPhase(
   }
 
   if (phase === 'parallel') {
-    const appId = await probeAppId();
     const batches = [];
     for (const concurrency of [1, 2, 4, 8, 16]) {
       let concurrencyHadFailure = false;
@@ -1035,7 +1107,11 @@ export async function runPhase(
         break;
       }
     }
+    return batches;
+  }
 
+  if (phase === 'manage-ratelimit') {
+    const appId = await probeAppId();
     // Lightweight noop Management API /manage/run HTTP 429 rate-limit burst (isolated from 3s CPU starvation)
     const concurrentLevels = [8, 16, 24, 32, 48, 64];
     const concurrentTrials = [];
@@ -1151,7 +1227,7 @@ export async function runPhase(
       log(JSON.stringify({ waitingForManageRateLimitCooldownSeconds: waitSec }));
       await sleep(waitSec * 1000);
     }
-    return { batches, manageRateLimit: manageRateLimitReport };
+    return manageRateLimitReport;
   }
 
   if (phase === 'sqlite') {
@@ -1181,6 +1257,18 @@ export async function runPhase(
     return;
   }
 
+  if (phase === 'deployed') {
+    return runDeployedPhase(deployedOptions);
+  }
+
+  if (phase === 'deployed-cleanup') {
+    const result = await cleanupDeployedPhase(deployedOptions);
+    if (!result || result.ok === false || result.cleaned !== true) {
+      throw new Error(result?.error ?? `Deployed probe cleanup was not confirmed (${result?.reason ?? 'unknown'})`);
+    }
+    return result;
+  }
+
   if (phase === 'storage-cleanup') {
     const storageState = await readJsonIfExists(storageStatePath);
     if (!storageState) throw new Error(`No storage state file found at ${storageStatePath}`);
@@ -1196,29 +1284,52 @@ export async function runPhase(
   }
 
   if (phase === 'cleanup') {
-    const storageState = await readJsonIfExists(storageStatePath);
-    const kvState = await readJsonIfExists(kvStatePath);
-    if (!storageState && !kvState) {
-      throw new Error('No storage-state.json or kv-state.json found to clean up');
+    const storageRead = await readStateFileForCleanup(storageStatePath);
+    const kvRead = await readStateFileForCleanup(kvStatePath);
+    const deployedRead = await readStateFileForCleanup(deployedStatePath);
+    if (!storageRead.exists && !kvRead.exists && !deployedRead.exists) {
+      throw new Error('No storage-state.json, kv-state.json, or deployed-state.json found to clean up');
     }
     const errors = [];
-    if (storageState && !storageState.cleaned) {
+    if (storageRead.parseError) {
+      errors.push(storageRead.parseError);
+    } else if (storageRead.data && !storageRead.data.cleaned) {
       try {
-        await cleanupStorage(storageState);
+        await cleanupStorage(storageRead.data);
       } catch (error) {
         errors.push(error);
       }
     }
-    if (kvState && !kvState.cleaned) {
+    if (kvRead.parseError) {
+      errors.push(kvRead.parseError);
+    } else if (kvRead.data && !kvRead.data.cleaned) {
       try {
-        await cleanupKv(kvState);
+        await cleanupKv(kvRead.data);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    let deployedState = deployedRead.data;
+    if (deployedRead.parseError) {
+      errors.push(deployedRead.parseError);
+    } else if (deployedRead.data && !deployedRead.data.cleaned) {
+      try {
+        const result = await cleanupDeployedPhase(deployedOptions);
+        if (!result || result.ok === false || result.cleaned !== true) {
+          throw new Error(result?.error ?? `Deployed probe cleanup was not confirmed (${result?.reason ?? 'unknown'})`);
+        }
+        deployedState = (await readJsonIfExists(deployedStatePath)) ?? { ...deployedRead.data, cleaned: true };
       } catch (error) {
         errors.push(error);
       }
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, errors.map(e => e.message).join('; '));
-    return { storageState, kvState };
+    return {
+      storageState: storageRead.data,
+      kvState: kvRead.data,
+      deployedState,
+    };
   }
 
   if (phase === 'storage') {
@@ -1359,6 +1470,7 @@ export async function runPhase(
   }
 
   if (phase === 'cache') {
+    const phaseStart = now();
     const appId = await probeAppId();
     const prefix = `__tg_probe_${randomBytes(6).toString('hex')}:`;
     const boundaries = await probeStoreBoundaries('cache', prefix);
@@ -1399,7 +1511,7 @@ export async function runPhase(
     let highWaterKeys = 0;
     let totalKeyBytes = 0;
     let totalValueJsonBytes = 0;
-    let keysPerCall = 16;
+    let keysPerCall = 64;
     let nextCheckBytes = 1024 * 1024;
     let nextUntouchedIdx = 0;
     let checkpointsRun = 0;
@@ -1412,6 +1524,7 @@ export async function runPhase(
     let estimatedCapacityBytes = null;
     let stoppedReason = null;
     let surveyError = null;
+    let evictionElapsedSeconds = null;
     const surveyStart = now();
 
     try {
@@ -1420,19 +1533,32 @@ export async function runPhase(
           stoppedReason = 'time-cap';
           break;
         }
-        highWaterKeys = Math.max(highWaterKeys, keysWritten + keysPerCall);
+        const remainingKeys = Math.max(1, Math.ceil((targetBytes - totalValueJsonBytes) / valueBytes));
+        const batchCount = Math.min(keysPerCall, remainingKeys);
+        const projectedBytes = totalValueJsonBytes + batchCount * valueBytes;
+        const shouldCheckEviction =
+          keysWritten > 0 &&
+          nextUntouchedIdx < keysWritten &&
+          projectedBytes >= nextCheckBytes;
+        const evictionCheckIndex = shouldCheckEviction ? nextUntouchedIdx : undefined;
+
+        highWaterKeys = Math.max(highWaterKeys, keysWritten + batchCount);
         const res = await requestProbe({
           kind: 'cache',
           action: 'fill',
           prefix,
           keyPrefix: 'b_',
           startIndex: keysWritten,
-          count: keysPerCall,
+          count: batchCount,
           jsonBytes: valueBytes,
           ttl: ttlSeconds,
+          ...(evictionCheckIndex !== undefined ? { evictionCheckIndex } : {}),
         });
         printProbe(res);
         if (shouldHalveBatch(res)) {
+          if (evictionCheckIndex !== undefined) {
+            nextUntouchedIdx = evictionCheckIndex + 1;
+          }
           if (keysPerCall > 1) {
             keysPerCall = Math.max(1, Math.floor(keysPerCall / 2));
             continue;
@@ -1457,21 +1583,22 @@ export async function runPhase(
         totalKeyBytes += fillVal.keyBytesWritten ?? 0;
         totalValueJsonBytes += fillVal.valueJsonBytesWritten ?? 0;
 
-        if (totalValueJsonBytes >= nextCheckBytes && nextUntouchedIdx < keysWritten) {
+        if (evictionCheckIndex !== undefined) {
           const stepBytes = totalValueJsonBytes >= 16 * 1024 * 1024 ? 2 * 1024 * 1024 : 1024 * 1024;
-          nextCheckBytes += stepBytes;
-          const idxToCheck = nextUntouchedIdx++;
+          while (nextCheckBytes <= totalValueJsonBytes) {
+            nextCheckBytes += stepBytes;
+          }
+          nextUntouchedIdx = evictionCheckIndex + 1;
           checkpointsRun++;
-          const ev = await requestProbe({ kind: 'cache', action: 'probe-eviction', prefix, indices: [idxToCheck] });
-          printProbe(ev);
-          if (ev.ok && ev.value?.evicted > 0) {
+          const evCheck = fillVal.evictionCheck ?? null;
+          if (evCheck && evCheck.evicted > 0) {
             evictionObserved = true;
             evictionAtBytes = totalValueJsonBytes;
-            evictionSample = ev.value;
+            evictionSample = evCheck;
             stoppedReason = 'eviction';
 
-            // Binary-search untouched indices (strictly > idxToCheck) to find the exact surviving LRU frontier.
-            let evictedHigh = idxToCheck;
+            // Binary-search untouched indices (strictly > evictionCheckIndex) to find the exact surviving LRU frontier.
+            let evictedHigh = evictionCheckIndex;
             let survivingLow = keysWritten;
             const latestIdx = keysWritten - 1;
             if (latestIdx > evictedHigh) {
@@ -1496,7 +1623,7 @@ export async function runPhase(
               ? (keysWritten - oldestSurvivingIndex) * valueBytes
               : 0;
             evictionFrontier = {
-              firstEvictedIndex: idxToCheck,
+              firstEvictedIndex: evictionCheckIndex,
               newestEvictedIndex: evictedHigh,
               oldestSurvivingIndex,
               survivingKeys: oldestSurvivingIndex !== null ? keysWritten - oldestSurvivingIndex : 0,
@@ -1508,6 +1635,7 @@ export async function runPhase(
       }
 
       if (!stoppedReason) stoppedReason = 'size-cap';
+      evictionElapsedSeconds = Number(((now() - surveyStart) / 1000).toFixed(2));
 
       // Run getManyPayload AFTER eviction survey on the hot tail so early LRU canaries are never refreshed during fill.
       if (keysWritten > 0) {
@@ -1546,6 +1674,7 @@ export async function runPhase(
       measuredAt: new Date().toISOString(),
       appId,
       prefix,
+      totalPhaseElapsedSeconds: Number(((now() - phaseStart) / 1000).toFixed(2)),
       boundaries,
       canary,
       getManyPayload,
@@ -1561,7 +1690,7 @@ export async function runPhase(
         maxMiBCap: maxMiB,
         maxSecondsCap: maxSeconds,
         ttlSeconds,
-        elapsedSeconds: Number(((now() - surveyStart) / 1000).toFixed(2)),
+        elapsedSeconds: evictionElapsedSeconds,
         keysWritten,
         totalKeyBytes,
         totalValueJsonBytes,
@@ -1579,6 +1708,7 @@ export async function runPhase(
   }
 
   if (phase === 'kv') {
+    const phaseStart = now();
     await mkdir(reportsDir, { recursive: true });
     const previous = await readJsonIfExists(kvStatePath);
     if (previous && !previous.cleaned) {
@@ -1638,7 +1768,7 @@ export async function runPhase(
     };
     await writeJson(kvStatePath, state);
 
-    let keysPerCall = 16;
+    let keysPerCall = 64;
     let pageAndGetManyProbed = false;
     let entriesSmallValueProbe = null;
     let entriesPageProbe = null;
@@ -1650,7 +1780,7 @@ export async function runPhase(
     let stoppedReason = null;
     let limitConfirmed = false;
     let firstFailure = null;
-    const fillStart = now();
+    let storageElapsedSeconds = null;
 
     async function probeEntriesOnLargeKeys(availableKeys) {
       const steps = [10, 20, 31, 32].filter(l => l <= Math.min(100, availableKeys));
@@ -1827,6 +1957,7 @@ export async function runPhase(
       await writeJson(kvStatePath, state);
 
       // Phase 3: Main 64 MiB quota fill + large-value entries sweep + exact 2 MiB get-many-var binary search
+      const fillStart = now();
       const sentinel = await requestProbe({ kind: 'kv', action: 'sentinel-write', prefix, ttl: ttlSeconds });
       printProbe(sentinel);
       if (sentinel.ok && sentinel.value?.ok) {
@@ -1841,7 +1972,9 @@ export async function runPhase(
           stoppedReason = 'time-cap';
           break;
         }
-        state.highWaterMainKeys = Math.max(state.highWaterMainKeys, state.keysWritten + keysPerCall);
+        const remainingKeys = Math.max(1, Math.ceil((targetBytes - state.totalValueJsonBytes) / valueBytes));
+        const batchCount = Math.min(keysPerCall, remainingKeys);
+        state.highWaterMainKeys = Math.max(state.highWaterMainKeys, state.keysWritten + batchCount);
         await writeJson(kvStatePath, state);
 
         const res = await requestProbe({
@@ -1850,7 +1983,7 @@ export async function runPhase(
           prefix,
           keyPrefix: 's_',
           startIndex: state.keysWritten,
-          count: keysPerCall,
+          count: batchCount,
           jsonBytes: valueBytes,
           ttl: ttlSeconds,
         });
@@ -1943,6 +2076,7 @@ export async function runPhase(
       }
 
       if (!stoppedReason) stoppedReason = 'size-cap';
+      storageElapsedSeconds = Number(((now() - fillStart) / 1000).toFixed(2));
 
       // Ensure entries-page-probe and get-many-payload run even if kv_storage hit before 100 keys
       if (!pageAndGetManyProbed && state.keysWritten > 0) {
@@ -2108,6 +2242,7 @@ export async function runPhase(
       measuredAt: new Date().toISOString(),
       appId,
       prefix,
+      totalPhaseElapsedSeconds: Number(((now() - phaseStart) / 1000).toFixed(2)),
       boundaries,
       entriesSmallValueProbe,
       entriesPageProbe,
@@ -2121,7 +2256,7 @@ export async function runPhase(
         maxMiBCap: maxMiB,
         maxSecondsCap: maxSeconds,
         ttlSeconds,
-        elapsedSeconds: Number(((now() - fillStart) / 1000).toFixed(2)),
+        elapsedSeconds: storageElapsedSeconds,
         valueBytesUsed: valueBytes,
         keysWritten: totalKeysStored,
         mainKeysWritten: state.keysWritten,
@@ -2670,7 +2805,18 @@ export async function runPhase(
       runs: [],
     };
     if (activeBase) {
-      for (const bodyBytes of [64 * KiB, 512 * KiB, MiB, 2 * MiB, 5 * MiB, 10 * MiB]) {
+      for (const bodyBytes of [
+        64 * KiB,
+        512 * KiB,
+        MiB,
+        2 * MiB,
+        5 * MiB,
+        10 * MiB,
+        20 * MiB,
+        30 * MiB,
+        40 * MiB,
+        50 * MiB,
+      ]) {
         const r = await requestProbe({
           kind: 'fetch-probe',
           action: 'single',
@@ -2696,6 +2842,48 @@ export async function runPhase(
           requestBody.failHttpStatus = r.value?.httpStatus ?? null;
           requestBody.error = extractProbeError(r);
           break;
+        }
+      }
+
+      if (
+        requestBody.failOutcomeClass === 'platform_rejection' &&
+        requestBody.largestPassingBytes !== null &&
+        requestBody.smallestFailingBytes !== null
+      ) {
+        let low = requestBody.largestPassingBytes;
+        let high = requestBody.smallestFailingBytes;
+        while (high - low > MiB) {
+          const midMiB = Math.floor((low + high) / (2 * MiB));
+          const mid = Math.max(low + MiB, midMiB * MiB);
+          if (mid >= high) break;
+          const r = await requestProbe({
+            kind: 'fetch-probe',
+            action: 'single',
+            url: `${activeBase}/post`,
+            method: 'POST',
+            bodyBytes: mid,
+            readBody: false,
+          });
+          printProbe(r);
+          const outcomeClass = classifyFetchOutcome(r);
+          requestBody.runs.push({
+            bodyBytes: mid,
+            outcomeClass,
+            httpStatus: r.value?.httpStatus ?? null,
+            serverMs: r.serverMs ?? null,
+            error: extractProbeError(r),
+          });
+          if (outcomeClass === 'ok') {
+            low = mid;
+            requestBody.largestPassingBytes = mid;
+          } else {
+            high = mid;
+            requestBody.smallestFailingBytes = mid;
+            requestBody.failOutcomeClass = outcomeClass;
+            requestBody.failHttpStatus = r.value?.httpStatus ?? null;
+            requestBody.error = extractProbeError(r);
+            if (outcomeClass !== 'platform_rejection') break;
+          }
         }
       }
     }
@@ -2731,7 +2919,7 @@ export async function runPhase(
   }
 
   throw new Error(
-    'Expected metadata, single, memory, cpu, parallel, confirm, sqlite, storage, storage-cleanup, cache, kv, kv-cleanup, tasks, sandbox or cleanup',
+    'Expected metadata, single, memory, cpu, parallel, manage-ratelimit, confirm, sqlite, storage, storage-cleanup, cache, kv, kv-cleanup, tasks, sandbox, deployed, deployed-cleanup or cleanup',
   );
 }
 

@@ -1,0 +1,266 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T10:34:39.935Z",
+  "appId": "app8879561365",
+  "prefix": "__tg_probe_d56b17e297f5:",
+  "boundaries": {
+    "keySize": {
+      "passed128": true,
+      "passed129": false,
+      "error129": {
+        "name": "CacheError",
+        "message": "cache.set failed [LIMIT_EXCEEDED]: Key must be at most 128 chars",
+        "type": "LIMIT_EXCEEDED",
+        "description": "Key must be at most 128 chars",
+        "parameters": {
+          "limit": "key_size",
+          "max": 128
+        }
+      }
+    },
+    "valueSize": {
+      "largestPassingAsciiBytes": 65536,
+      "smallestFailingAsciiBytes": 65537,
+      "errorAtFailure": {
+        "name": "CacheError",
+        "message": "cache.set failed [LIMIT_EXCEEDED]: value is too large",
+        "type": "LIMIT_EXCEEDED",
+        "description": "value is too large",
+        "parameters": {
+          "limit": "value_size",
+          "max": 65536
+        }
+      },
+      "encodingCheck": {
+        "unit": "utf8-bytes",
+        "utf8AtMax": {
+          "startedAt": 1798539932610,
+          "kind": "cache",
+          "action": "value-size",
+          "jsonBytes": 65536,
+          "encoding": "utf8",
+          "utf16JsonLength": 21848,
+          "utf8JsonBytes": 65536,
+          "ok": true,
+          "verified": true,
+          "error": null
+        },
+        "utf8OverMax": {
+          "startedAt": 1798539939307,
+          "kind": "cache",
+          "action": "value-size",
+          "jsonBytes": 65537,
+          "encoding": "utf8",
+          "utf16JsonLength": 21847,
+          "utf8JsonBytes": 65537,
+          "ok": false,
+          "verified": false,
+          "error": {
+            "name": "CacheError",
+            "message": "cache.set failed [LIMIT_EXCEEDED]: value is too large",
+            "type": "LIMIT_EXCEEDED",
+            "description": "value is too large",
+            "parameters": {
+              "limit": "value_size",
+              "max": 65536
+            }
+          }
+        },
+        "utf16AtMax": null,
+        "utf16OverMax": null
+      }
+    },
+    "ttl": {
+      "passed0": false,
+      "error0": {
+        "name": "TypeError",
+        "message": "cache.set: ttl must be a positive integer number of seconds",
+        "type": null,
+        "description": null,
+        "parameters": null
+      },
+      "passed2592000": true,
+      "passed2592001": false,
+      "error2592001": {
+        "name": "CacheError",
+        "message": "cache.set failed [LIMIT_EXCEEDED]: ttl must not exceed 30 days",
+        "type": "LIMIT_EXCEEDED",
+        "description": "ttl must not exceed 30 days",
+        "parameters": {
+          "limit": "ttl",
+          "max": 2592000
+        }
+      }
+    },
+    "getManyCount": {
+      "passed100": true,
+      "passed101": false,
+      "error101": {
+        "name": "CacheError",
+        "message": "cache.get failed [LIMIT_EXCEEDED]: Too many keys in one get",
+        "type": "LIMIT_EXCEEDED",
+        "description": "Too many keys in one get",
+        "parameters": {
+          "limit": "keys_per_get",
+          "max": 100
+        }
+      }
+    },
+    "ops": {
+      "startedAt": 1798539982674,
+      "kind": "cache",
+      "action": "ops",
+      "ok": true,
+      "results": {
+        "setGet": true,
+        "addExisting": true,
+        "addNew": true,
+        "replaceExisting": true,
+        "replaceMissing": true,
+        "counters": true,
+        "compareAndSwap": true,
+        "bigInt": true,
+        "delete": true
+      },
+      "error": null
+    }
+  },
+  "canary": {
+    "attempts": 3,
+    "writeOk": true,
+    "hits": 3,
+    "matches": 3,
+    "persistent": true
+  },
+  "getManyPayload": {
+    "limitHit": true,
+    "maxTestedKeys": 100,
+    "startIndex": 188,
+    "largestPassingKeys": 31,
+    "largestPassingHits": 31,
+    "largestPassingCombinedBytes": 2032515,
+    "largestPassingValueBytes": 2031616,
+    "smallestFailingKeys": 32,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0015513896942,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0015513896942,
+          "log": []
+        }
+      }
+    }
+  },
+  "ipcByteVsCount": {
+    "skipped": false,
+    "valueBytes": 32768,
+    "targetKeys": 64,
+    "keysWritten": 64,
+    "limitHit": true,
+    "maxTestedKeys": 64,
+    "startIndex": 0,
+    "largestPassingKeys": 63,
+    "largestPassingHits": 63,
+    "largestPassingCombinedBytes": 2066138,
+    "largestPassingValueBytes": 2064384,
+    "smallestFailingKeys": 64,
+    "error": {
+      "message": "Terminated: Wall timer exceeded",
+      "type": "CODE_RUN_FAILED",
+      "code": 400,
+      "httpStatus": 400,
+      "parameters": {
+        "time": 3.0017788410187,
+        "log": []
+      },
+      "rawEnvelope": {
+        "ok": false,
+        "description": "Terminated: Wall timer exceeded",
+        "error_code": 400,
+        "error_type": "CODE_RUN_FAILED",
+        "parameters": {
+          "time": 3.0017788410187,
+          "log": []
+        }
+      }
+    }
+  },
+  "opLimits": {
+    "get": {
+      "startedAt": 1798540472594,
+      "endedAt": 1798540473281,
+      "elapsedMs": 687,
+      "clockAdvanced": true,
+      "clockFrozenAcrossAwait": false,
+      "kind": "cache",
+      "action": "op-limit",
+      "op": "get",
+      "concurrency": 10,
+      "maxOps": 2000,
+      "budgetMs": 1800,
+      "attempted": 2000,
+      "succeeded": 2000,
+      "rateLimited": false,
+      "limitExceeded": false,
+      "retryAfter": null,
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "ok": true,
+      "error": null
+    },
+    "set": {
+      "startedAt": 1798540479221,
+      "endedAt": 1798540479876,
+      "elapsedMs": 655,
+      "clockAdvanced": true,
+      "clockFrozenAcrossAwait": false,
+      "kind": "cache",
+      "action": "op-limit",
+      "op": "set",
+      "concurrency": 10,
+      "maxOps": 2000,
+      "budgetMs": 1800,
+      "attempted": 2000,
+      "succeeded": 2000,
+      "rateLimited": false,
+      "limitExceeded": false,
+      "retryAfter": null,
+      "stoppedByTimeBudget": false,
+      "stoppedByFrozenClock": false,
+      "ok": true,
+      "error": null
+    }
+  },
+  "eviction": {
+    "limitConfirmed": false,
+    "evictionObserved": false,
+    "inconclusiveDueToCanary": false,
+    "checkedFreshOnly": true,
+    "checkpointsRun": 17,
+    "stoppedReason": "time-cap",
+    "maxMiBCap": 128,
+    "maxSecondsCap": 240,
+    "ttlSeconds": 900,
+    "elapsedSeconds": 460.57,
+    "keysWritten": 288,
+    "totalKeyBytes": 8242,
+    "totalValueJsonBytes": 18874368,
+    "totalCombinedBytes": 18882610,
+    "evictionAtBytes": null,
+    "estimatedCapacityBytes": null,
+    "evictionFrontier": null,
+    "evictionSample": null,
+    "error": null
+  }
+}

@@ -1,0 +1,2897 @@
+[
+  {
+    "concurrency": 1,
+    "trial": 1,
+    "wallMs": 1005.6651880000001,
+    "results": [
+      {
+        "at": "2026-12-29T10:03:57.474Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 1,
+          "trial": 1,
+          "job": 0
+        },
+        "roundTripMs": 1004.623411,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 373.95238876343,
+        "value": {
+          "startedAt": 1798538637040,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 1,
+    "trial": 2,
+    "wallMs": 609.143452,
+    "results": [
+      {
+        "at": "2026-12-29T10:03:58.085Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 1,
+          "trial": 2,
+          "job": 0
+        },
+        "roundTripMs": 608.749924,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 374.37725067139,
+        "value": {
+          "startedAt": 1798538637654,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 1,
+    "trial": 3,
+    "wallMs": 609.1339290000001,
+    "results": [
+      {
+        "at": "2026-12-29T10:03:58.694Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 1,
+          "trial": 3,
+          "job": 0
+        },
+        "roundTripMs": 608.8067399999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 375.45967102051,
+        "value": {
+          "startedAt": 1798538638263,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 2,
+    "trial": 1,
+    "wallMs": 996.065114,
+    "results": [
+      {
+        "at": "2026-12-29T10:03:59.310Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 1,
+          "job": 0
+        },
+        "roundTripMs": 614.6102820000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.76098060608,
+        "value": {
+          "startedAt": 1798538638875,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:03:59.691Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 1,
+          "job": 1
+        },
+        "roundTripMs": 995.3350030000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 375.6685256958,
+        "value": {
+          "startedAt": 1798538639260,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 2,
+    "trial": 2,
+    "wallMs": 608.8868700000003,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:00.300Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 2,
+          "job": 0
+        },
+        "roundTripMs": 608.4189609999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 373.56185913086,
+        "value": {
+          "startedAt": 1798538639871,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:00.301Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 2,
+          "job": 1
+        },
+        "roundTripMs": 607.9701410000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 373.92640113831,
+        "value": {
+          "startedAt": 1798538639870,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 2,
+    "trial": 3,
+    "wallMs": 620.6195879999996,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:00.911Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 3,
+          "job": 0
+        },
+        "roundTripMs": 609.6308620000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 375.2453327179,
+        "value": {
+          "startedAt": 1798538640480,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:00.922Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 2,
+          "trial": 3,
+          "job": 1
+        },
+        "roundTripMs": 619.85113,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 387.01009750366,
+        "value": {
+          "startedAt": 1798538640480,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 4,
+    "trial": 1,
+    "wallMs": 962.8352410000007,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:01.527Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 1,
+          "job": 0
+        },
+        "roundTripMs": 604.8861640000005,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 369.51756477356,
+        "value": {
+          "startedAt": 1798538641102,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:01.547Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 1,
+          "job": 1
+        },
+        "roundTripMs": 624.0586759999997,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 389.74165916442996,
+        "value": {
+          "startedAt": 1798538641102,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:01.852Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 1,
+          "job": 2
+        },
+        "roundTripMs": 928.4847799999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 372.5950717926,
+        "value": {
+          "startedAt": 1798538641428,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:01.885Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 1,
+          "job": 3
+        },
+        "roundTripMs": 961.7467820000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 384.25087928772,
+        "value": {
+          "startedAt": 1798538641446,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 4,
+    "trial": 2,
+    "wallMs": 628.8785510000007,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:02.496Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 2,
+          "job": 0
+        },
+        "roundTripMs": 610.0647250000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 376.1579990387,
+        "value": {
+          "startedAt": 1798538642064,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:02.515Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 2,
+          "job": 1
+        },
+        "roundTripMs": 628.2383800000007,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 394.71936225891,
+        "value": {
+          "startedAt": 1798538642065,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:02.493Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 2,
+          "job": 2
+        },
+        "roundTripMs": 606.8564449999994,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.25395774840996,
+        "value": {
+          "startedAt": 1798538642061,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:02.499Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 2,
+          "job": 3
+        },
+        "roundTripMs": 612.3650200000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.28533554077,
+        "value": {
+          "startedAt": 1798538642065,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 4,
+    "trial": 3,
+    "wallMs": 838.8915069999994,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:03.138Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 3,
+          "job": 0
+        },
+        "roundTripMs": 623.0446469999997,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 389.0917301178,
+        "value": {
+          "startedAt": 1798538642694,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:03.128Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 3,
+          "job": 1
+        },
+        "roundTripMs": 612.1228520000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.91490554809997,
+        "value": {
+          "startedAt": 1798538642694,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:03.112Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 3,
+          "job": 2
+        },
+        "roundTripMs": 596.2336030000006,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 371.45018577576,
+        "value": {
+          "startedAt": 1798538642690,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:03.354Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 4,
+          "trial": 3,
+          "job": 3
+        },
+        "roundTripMs": 838.0352309999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 605.4151058197,
+        "value": {
+          "startedAt": 1798538642914,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 8,
+    "trial": 1,
+    "wallMs": 1046.9511360000006,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:03.983Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 0
+        },
+        "roundTripMs": 628.6345919999994,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 392.52138137817,
+        "value": {
+          "startedAt": 1798538643536,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:03.969Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 1
+        },
+        "roundTripMs": 613.6438189999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.03673744202,
+        "value": {
+          "startedAt": 1798538643536,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:04.000Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 2
+        },
+        "roundTripMs": 644.828974,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 416.96834564209,
+        "value": {
+          "startedAt": 1798538643533,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:03.972Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 3
+        },
+        "roundTripMs": 616.4064960000005,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.63342666626,
+        "value": {
+          "startedAt": 1798538643538,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:04.367Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 4
+        },
+        "roundTripMs": 1011.1883040000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.41153144836,
+        "value": {
+          "startedAt": 1798538643931,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:04.341Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 5
+        },
+        "roundTripMs": 985.1516000000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 387.48931884766,
+        "value": {
+          "startedAt": 1798538643903,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:04.367Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 6
+        },
+        "roundTripMs": 1010.7519220000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 372.66492843628004,
+        "value": {
+          "startedAt": 1798538643943,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:04.402Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 1,
+          "job": 7
+        },
+        "roundTripMs": 1045.4034440000005,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 375.9138584137,
+        "value": {
+          "startedAt": 1798538643968,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 8,
+    "trial": 2,
+    "wallMs": 2519.088011,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:05.015Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 0
+        },
+        "roundTripMs": 612.4995469999994,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.04071807861,
+        "value": {
+          "startedAt": 1798538644581,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.039Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 1
+        },
+        "roundTripMs": 636.2484249999989,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 402.49490737915,
+        "value": {
+          "startedAt": 1798538644582,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.117Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 2
+        },
+        "roundTripMs": 714.2800450000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.10995292664,
+        "value": {
+          "startedAt": 1798538644685,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:06.921Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 3
+        },
+        "roundTripMs": 2518.2779119999996,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 2284.6291065215996,
+        "value": {
+          "startedAt": 1798538646482,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.019Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 4
+        },
+        "roundTripMs": 615.5843960000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.74229049683,
+        "value": {
+          "startedAt": 1798538644583,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.000Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 5
+        },
+        "roundTripMs": 597.0855999999994,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 372.05338478088004,
+        "value": {
+          "startedAt": 1798538644577,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.002Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 6
+        },
+        "roundTripMs": 598.352742000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 372.8015422821,
+        "value": {
+          "startedAt": 1798538644578,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:05.021Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 2,
+          "job": 7
+        },
+        "roundTripMs": 617.7196450000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.83090972900004,
+        "value": {
+          "startedAt": 1798538644585,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 8,
+    "trial": 3,
+    "wallMs": 882.1151799999989,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:07.643Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 0
+        },
+        "roundTripMs": 720.638504999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 374.72820281982,
+        "value": {
+          "startedAt": 1798538647213,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.641Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 1
+        },
+        "roundTripMs": 718.7229640000005,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 372.34044075012,
+        "value": {
+          "startedAt": 1798538647214,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.804Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 2
+        },
+        "roundTripMs": 881.4156849999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 548.25234413147,
+        "value": {
+          "startedAt": 1798538647374,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.649Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 3
+        },
+        "roundTripMs": 726.7869160000009,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.11042976379,
+        "value": {
+          "startedAt": 1798538647213,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.654Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 4
+        },
+        "roundTripMs": 731.5767319999995,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.90267372130995,
+        "value": {
+          "startedAt": 1798538647218,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.633Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 5
+        },
+        "roundTripMs": 710.2584379999989,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.12359428406,
+        "value": {
+          "startedAt": 1798538647205,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.630Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 6
+        },
+        "roundTripMs": 707.3890019999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 373.88682365417,
+        "value": {
+          "startedAt": 1798538647206,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:07.664Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 8,
+          "trial": 3,
+          "job": 7
+        },
+        "roundTripMs": 740.5575989999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 386.3697052002,
+        "value": {
+          "startedAt": 1798538647219,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 16,
+    "trial": 1,
+    "wallMs": 1475.652211999999,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:08.968Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 0
+        },
+        "roundTripMs": 1162.967025,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 811.71488761902,
+        "value": {
+          "startedAt": 1798538648525,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.539Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 1
+        },
+        "roundTripMs": 733.8114139999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 382.85541534424,
+        "value": {
+          "startedAt": 1798538648102,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.514Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 2
+        },
+        "roundTripMs": 708.6751919999988,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 370.52059173584,
+        "value": {
+          "startedAt": 1798538648092,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.537Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 3
+        },
+        "roundTripMs": 731.428084000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.94561004639,
+        "value": {
+          "startedAt": 1798538648100,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.541Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 4
+        },
+        "roundTripMs": 735.459366000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.22992897034004,
+        "value": {
+          "startedAt": 1798538648107,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.523Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 5
+        },
+        "roundTripMs": 716.8086640000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.77655029297,
+        "value": {
+          "startedAt": 1798538648093,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.526Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 6
+        },
+        "roundTripMs": 720.3634739999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.61206245422005,
+        "value": {
+          "startedAt": 1798538648094,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.911Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 7
+        },
+        "roundTripMs": 1104.799169,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 746.59657478333,
+        "value": {
+          "startedAt": 1798538648483,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.781Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 8
+        },
+        "roundTripMs": 974.9018669999987,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 376.95646286011,
+        "value": {
+          "startedAt": 1798538648347,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.779Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 9
+        },
+        "roundTripMs": 972.7522860000008,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 386.33871078491,
+        "value": {
+          "startedAt": 1798538648338,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.901Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 10
+        },
+        "roundTripMs": 1094.485000999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 514.4922733306901,
+        "value": {
+          "startedAt": 1798538648472,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.779Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 11
+        },
+        "roundTripMs": 971.8114299999997,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.2292137146,
+        "value": {
+          "startedAt": 1798538648346,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.868Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 12
+        },
+        "roundTripMs": 1061.468777,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 390.45166969299,
+        "value": {
+          "startedAt": 1798538648428,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.890Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 13
+        },
+        "roundTripMs": 1082.9590430000007,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.60703468323,
+        "value": {
+          "startedAt": 1798538648454,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:09.280Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 14
+        },
+        "roundTripMs": 1472.9943320000002,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 747.06745147705,
+        "value": {
+          "startedAt": 1798538648853,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:08.908Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 1,
+          "job": 15
+        },
+        "roundTripMs": 1100.8118620000005,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 380.57827949524,
+        "value": {
+          "startedAt": 1798538648475,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 16,
+    "trial": 2,
+    "wallMs": 745.2847459999994,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:10.015Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 0
+        },
+        "roundTripMs": 733.975547,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 387.64572143555,
+        "value": {
+          "startedAt": 1798538649573,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.009Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 1
+        },
+        "roundTripMs": 728.071707000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.92272186279,
+        "value": {
+          "startedAt": 1798538649573,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.003Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 2
+        },
+        "roundTripMs": 721.7795830000014,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 388.31615447998,
+        "value": {
+          "startedAt": 1798538649565,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.006Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 3
+        },
+        "roundTripMs": 724.0338619999984,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.63333320618,
+        "value": {
+          "startedAt": 1798538649573,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.016Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 4
+        },
+        "roundTripMs": 733.9099839999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.52613830566,
+        "value": {
+          "startedAt": 1798538649579,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.004Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 5
+        },
+        "roundTripMs": 721.6987200000003,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 387.41564750671,
+        "value": {
+          "startedAt": 1798538649565,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:09.991Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 6
+        },
+        "roundTripMs": 709.1487369999995,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 374.36413764954,
+        "value": {
+          "startedAt": 1798538649566,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.017Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 7
+        },
+        "roundTripMs": 734.4594880000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.83512878418003,
+        "value": {
+          "startedAt": 1798538649580,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.021Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 8
+        },
+        "roundTripMs": 738.519456,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 384.27996635437,
+        "value": {
+          "startedAt": 1798538649579,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.007Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 9
+        },
+        "roundTripMs": 725.0988829999988,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.81278991699,
+        "value": {
+          "startedAt": 1798538649574,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:09.999Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 10
+        },
+        "roundTripMs": 716.3473379999996,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 382.28416442870997,
+        "value": {
+          "startedAt": 1798538649566,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.009Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 11
+        },
+        "roundTripMs": 726.9855660000012,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.22382354736,
+        "value": {
+          "startedAt": 1798538649575,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:09.995Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 12
+        },
+        "roundTripMs": 712.0985600000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 378.92651557922005,
+        "value": {
+          "startedAt": 1798538649565,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.026Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 13
+        },
+        "roundTripMs": 743.528644,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 389.66441154480003,
+        "value": {
+          "startedAt": 1798538649579,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.014Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 14
+        },
+        "roundTripMs": 731.0489199999993,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 388.06128501892,
+        "value": {
+          "startedAt": 1798538649571,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.003Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 2,
+          "job": 15
+        },
+        "roundTripMs": 720.0608360000006,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 380.11717796326,
+        "value": {
+          "startedAt": 1798538649570,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  },
+  {
+    "concurrency": 16,
+    "trial": 3,
+    "wallMs": 643.2710389999993,
+    "results": [
+      {
+        "at": "2026-12-29T10:04:10.643Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 0
+        },
+        "roundTripMs": 615.8015430000014,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 380.89394569397,
+        "value": {
+          "startedAt": 1798538650207,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.642Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 1
+        },
+        "roundTripMs": 614.5592919999999,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 380.06186485291,
+        "value": {
+          "startedAt": 1798538650207,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.648Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 2
+        },
+        "roundTripMs": 620.2074750000011,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 393.72801780701,
+        "value": {
+          "startedAt": 1798538650207,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.646Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 3
+        },
+        "roundTripMs": 618.1431589999993,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 383.24308395386,
+        "value": {
+          "startedAt": 1798538650207,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.651Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 4
+        },
+        "roundTripMs": 623.0587489999998,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 383.58044624329,
+        "value": {
+          "startedAt": 1798538650210,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.631Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 5
+        },
+        "roundTripMs": 603.0196130000004,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.02298164368,
+        "value": {
+          "startedAt": 1798538650203,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.642Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 6
+        },
+        "roundTripMs": 614.285237,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 387.53175735473997,
+        "value": {
+          "startedAt": 1798538650204,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.647Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 7
+        },
+        "roundTripMs": 618.648838000001,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 379.45961952209,
+        "value": {
+          "startedAt": 1798538650210,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.670Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 8
+        },
+        "roundTripMs": 641.7648709999994,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 401.66234970093,
+        "value": {
+          "startedAt": 1798538650211,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.640Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 9
+        },
+        "roundTripMs": 610.9593180000011,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 376.91235542297005,
+        "value": {
+          "startedAt": 1798538650208,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.640Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 10
+        },
+        "roundTripMs": 611.2851109999992,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 385.55669784546,
+        "value": {
+          "startedAt": 1798538650204,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.645Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 11
+        },
+        "roundTripMs": 615.8667829999995,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 381.27779960632,
+        "value": {
+          "startedAt": 1798538650209,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.638Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 12
+        },
+        "roundTripMs": 609.1919549999984,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 383.21018218994004,
+        "value": {
+          "startedAt": 1798538650204,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.647Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 13
+        },
+        "roundTripMs": 617.9331230000007,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 377.86984443665,
+        "value": {
+          "startedAt": 1798538650211,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.638Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 14
+        },
+        "roundTripMs": 608.9076029999997,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 376.63125991821,
+        "value": {
+          "startedAt": 1798538650206,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      },
+      {
+        "at": "2026-12-29T10:04:10.647Z",
+        "appId": "app8879561365",
+        "cliVersion": "0.3.0",
+        "module": "endpoints/capacityProbe",
+        "runtime": "sdk",
+        "runtimeSha256": "6427c06a4cde365052068bbbc798aa3935051a8f52f3e11931eb9cc63c6cbd68",
+        "input": {
+          "kind": "cpu",
+          "iterations": 250000000,
+          "phase": "parallel",
+          "concurrency": 16,
+          "trial": 3,
+          "job": 15
+        },
+        "roundTripMs": 617.5179880000014,
+        "ok": true,
+        "httpStatus": 200,
+        "serverMs": 385.64896583557004,
+        "value": {
+          "startedAt": 1798538650207,
+          "iterations": 250000000,
+          "checksum": 2259342271
+        },
+        "error": null,
+        "errorType": null,
+        "errorCode": null,
+        "parameters": null,
+        "logs": []
+      }
+    ]
+  }
+]

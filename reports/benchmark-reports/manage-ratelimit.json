@@ -1,0 +1,99 @@
+{
+  "cliVersion": "0.3.0",
+  "measuredAt": "2026-12-29T10:04:22.545Z",
+  "appId": "app8879561365",
+  "rateLimited": true,
+  "firstRateLimitConcurrency": null,
+  "retryAfter": 1,
+  "totalNoopSent": 384,
+  "totalNoopSucceeded": 379,
+  "first429Error": {
+    "message": "Too many requests: retry after 1",
+    "type": "RATE_LIMITED",
+    "code": 429,
+    "httpStatus": 429,
+    "parameters": {
+      "retry_after": 1
+    },
+    "rawEnvelope": {
+      "ok": false,
+      "description": "Too many requests: retry after 1",
+      "error_code": 429,
+      "error_type": "RATE_LIMITED",
+      "parameters": {
+        "retry_after": 1
+      }
+    }
+  },
+  "concurrentTrials": [
+    {
+      "concurrency": 8,
+      "wallMs": 245.54232499999853,
+      "okCount": 8,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    },
+    {
+      "concurrency": 16,
+      "wallMs": 251.22513199999958,
+      "okCount": 16,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    },
+    {
+      "concurrency": 24,
+      "wallMs": 617.2109230000005,
+      "okCount": 24,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    },
+    {
+      "concurrency": 32,
+      "wallMs": 692.6208110000007,
+      "okCount": 32,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    },
+    {
+      "concurrency": 48,
+      "wallMs": 736.5569489999998,
+      "okCount": 48,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    },
+    {
+      "concurrency": 64,
+      "wallMs": 1905.098565999997,
+      "okCount": 64,
+      "http429Count": 0,
+      "retryAfterValues": [],
+      "otherFailureCount": 0,
+      "otherFailureSample": null
+    }
+  ],
+  "rapidWaves": {
+    "wavesRun": 12,
+    "sent": 192,
+    "okCount": 187,
+    "http429Count": 5,
+    "otherFailureCount": 0,
+    "retryAfterValues": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "elapsedSeconds": 7.43
+  }
+}

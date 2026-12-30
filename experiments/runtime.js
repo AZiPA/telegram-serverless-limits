@@ -174,6 +174,20 @@ function buildJsonString(targetSize, encoding = 'ascii') {
   throw new Error('Unknown value encoding');
 }
 
+function isV8ArrayIndexKey(key) {
+  if (typeof key !== 'string' || key.length === 0 || key.length > 10) return false;
+  if (key === '0') return true;
+  if (key[0] < '1' || key[0] > '9') return false;
+  for (let i = 1; i < key.length; i++) {
+    if (key[i] < '0' || key[i] > '9') return false;
+  }
+  return Number(key) <= 4_294_967_294;
+}
+
+function safeObjectKey(key) {
+  return isV8ArrayIndexKey(key) ? `k_${key}` : key;
+}
+
 function toJsonSafe(value, seen = new WeakSet(), depth = 0) {
   if (value === null) return null;
   const type = typeof value;
@@ -188,6 +202,7 @@ function toJsonSafe(value, seen = new WeakSet(), depth = 0) {
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
   try {
+    // Arrays MUST be handled before plain-object key sanitization so arrays stay arrays.
     if (Array.isArray(value)) {
       return value.map((item) => {
         const safe = toJsonSafe(item, seen, depth + 1);
@@ -201,22 +216,24 @@ function toJsonSafe(value, seen = new WeakSet(), depth = 0) {
       };
       for (const key of Object.keys(value)) {
         if (key === 'name' || key === 'message') continue;
+        const outKey = safeObjectKey(key);
         try {
           const safe = toJsonSafe(value[key], seen, depth + 1);
-          if (safe !== undefined) errObj[key] = safe;
+          if (safe !== undefined) errObj[outKey] = safe;
         } catch {
-          errObj[key] = '[Unreadable]';
+          errObj[outKey] = '[Unreadable]';
         }
       }
       return errObj;
     }
     const out = {};
     for (const key of Object.keys(value)) {
+      const outKey = safeObjectKey(key);
       try {
         const safe = toJsonSafe(value[key], seen, depth + 1);
-        if (safe !== undefined) out[key] = safe;
+        if (safe !== undefined) out[outKey] = safe;
       } catch {
-        out[key] = '[Unreadable]';
+        out[outKey] = '[Unreadable]';
       }
     }
     return out;
@@ -249,11 +266,12 @@ function serializeSdkError(error) {
     const raw = {};
     for (const key of Object.keys(error)) {
       if (['name', 'message', 'type', 'description', 'parameters', 'code'].includes(key)) continue;
+      const outKey = safeObjectKey(key);
       try {
         const safe = toJsonSafe(error[key]);
-        if (safe !== undefined) raw[key] = safe;
+        if (safe !== undefined) raw[outKey] = safe;
       } catch {
-        raw[key] = '[Unreadable]';
+        raw[outKey] = '[Unreadable]';
       }
     }
     if (Object.keys(raw).length > 0) serialized.raw = raw;
@@ -423,12 +441,15 @@ async function runStoreProbe(store, kind, input, startedAt) {
 
   if (input.action === 'fill') {
     const startIndex = integer(input.startIndex, 0, 1_000_000);
-    const count = integer(input.count, 1, 32);
+    const count = integer(input.count, 1, 64);
     const jsonBytes = integer(input.jsonBytes, 16, 65_536);
     const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
     if (!ALLOWED_KEY_PREFIXES.includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
     const ttl = input.ttl === undefined ? undefined : integer(input.ttl, 60, 2_592_000);
     const opts = ttl === undefined ? undefined : { ttl };
+    const evictionCheckIndex = (kind === 'cache' && input.evictionCheckIndex !== undefined && input.evictionCheckIndex !== null)
+      ? integer(input.evictionCheckIndex, 0, 1_000_000)
+      : null;
     const value = buildJsonString(jsonBytes, 'ascii');
     let written = 0;
     let keyBytesWritten = 0;
@@ -452,6 +473,18 @@ async function runStoreProbe(store, kind, input, startedAt) {
         break;
       }
     }
+    let evictionCheck = null;
+    if (error === null && evictionCheckIndex !== null) {
+      const checkVal = await store.get(`${prefix}${keyPrefix}${evictionCheckIndex}`);
+      const present = checkVal !== null && checkVal !== undefined;
+      evictionCheck = {
+        index: evictionCheckIndex,
+        checked: 1,
+        present: present ? 1 : 0,
+        evicted: present ? 0 : 1,
+        firstEvictedIndex: present ? null : evictionCheckIndex,
+      };
+    }
     return {
       startedAt,
       kind,
@@ -464,6 +497,7 @@ async function runStoreProbe(store, kind, input, startedAt) {
       keyBytesWritten,
       valueJsonBytesWritten,
       storageFull,
+      ...(evictionCheck !== null ? { evictionCheck } : {}),
       ok: error === null,
       error,
     };
@@ -661,7 +695,7 @@ async function runStoreProbe(store, kind, input, startedAt) {
 
   if (input.action === 'delete-range' || (kind === 'cache' && input.action === 'cleanup')) {
     const startIndex = integer(input.startIndex ?? 0, 0, 1_000_000);
-    const count = integer(input.count ?? 0, 0, 100);
+    const count = integer(input.count ?? 0, 0, 250);
     const keyPrefix = input.keyPrefix ?? (kind === 'cache' ? 'b_' : 's_');
     if (!ALLOWED_KEY_PREFIXES.includes(keyPrefix)) throw new Error('Invalid probe key sub-prefix');
     const extraSuffixes = input.extraSuffixes ?? [];
@@ -677,8 +711,13 @@ async function runStoreProbe(store, kind, input, startedAt) {
       keys.push(`${prefix}${suffix}`);
     }
     let deleted = 0;
-    for (const key of keys) {
-      if (await store.delete(key)) deleted++;
+    const concurrency = 8;
+    for (let i = 0; i < keys.length; i += concurrency) {
+      const slice = keys.slice(i, i + concurrency);
+      const results = await Promise.all(slice.map(key => store.delete(key)));
+      for (const removed of results) {
+        if (removed) deleted++;
+      }
     }
     return { startedAt, kind, action: input.action, attempted: keys.length, deleted, ok: true };
   }
@@ -1323,7 +1362,9 @@ export default async function (input, ctx = {}) {
     const mode = input.mode ?? 'initial';
     if (!['initial', 'grow'].includes(mode)) throw new Error('Unknown wasm-memory mode');
     const touch = input.touch ?? 'edges';
-    if (!['none', 'edges', 'fill'].includes(touch)) throw new Error('Unknown wasm-memory touch mode');
+    if (!['none', 'edges', 'pages', 'fill'].includes(touch)) throw new Error('Unknown wasm-memory touch mode');
+    const strideBytes = input.strideBytes === undefined ? 4096 : integer(input.strideBytes, 4096, 65_536);
+    if (strideBytes % 4096 !== 0) throw new Error('strideBytes must be a multiple of 4096');
     const expectedBytes = pages * 65_536;
     try {
       let mem;
@@ -1345,6 +1386,27 @@ export default async function (input, ctx = {}) {
         if (view[0] !== 0xa5 || view[actualByteLength - 1] !== 0x5a) {
           throw new Error('Wasm memory edge verification failed');
         }
+      } else if (touch === 'pages') {
+        let pageIdx = 0;
+        for (let offset = 0; offset < actualByteLength; offset += 16 * 1024 * 1024) {
+          const chunkLen = Math.min(16 * 1024 * 1024, actualByteLength - offset);
+          const view = new Uint8Array(mem.buffer, offset, chunkLen);
+          for (let i = 0; i < view.length; i += strideBytes) {
+            view[i] = (pageIdx % 251) + 1;
+            pageIdx++;
+          }
+        }
+        let checkIdx = 0;
+        for (let offset = 0; offset < actualByteLength; offset += 16 * 1024 * 1024) {
+          const chunkLen = Math.min(16 * 1024 * 1024, actualByteLength - offset);
+          const view = new Uint8Array(mem.buffer, offset, chunkLen);
+          for (let i = 0; i < view.length; i += strideBytes) {
+            const expected = (checkIdx % 251) + 1;
+            if (view[i] !== expected) throw new Error('Wasm memory page commit verification failed');
+            checkIdx++;
+            verifiedPages++;
+          }
+        }
       } else if (touch === 'fill') {
         for (let offset = 0; offset < actualByteLength; offset += 16 * 1024 * 1024) {
           const chunkLen = Math.min(16 * 1024 * 1024, actualByteLength - offset);
@@ -1364,6 +1426,7 @@ export default async function (input, ctx = {}) {
         bytes: expectedBytes,
         mode,
         touch,
+        ...(touch === 'pages' ? { strideBytes, committedBytes: verifiedPages * 4096 } : {}),
         actualByteLength,
         verifiedPages,
         ok: true,
@@ -1378,6 +1441,7 @@ export default async function (input, ctx = {}) {
         bytes: expectedBytes,
         mode,
         touch,
+        ...(touch === 'pages' ? { strideBytes, committedBytes: 0 } : {}),
         actualByteLength: null,
         verifiedPages: 0,
         ok: false,
@@ -1787,7 +1851,7 @@ export default async function (input, ctx = {}) {
       const url = assertHttpsUrl(input.url);
       const method = input.method ?? 'GET';
       if (!['GET', 'POST', 'HEAD'].includes(method)) throw new Error('Unsupported fetch-probe method');
-      const bodyBytes = input.bodyBytes === undefined ? 0 : integer(input.bodyBytes, 0, 16 * 1024 * 1024);
+      const bodyBytes = input.bodyBytes === undefined ? 0 : integer(input.bodyBytes, 0, 64 * 1024 * 1024);
       const readBody = input.readBody !== false;
       const opts = { method };
       if (method === 'POST' && bodyBytes > 0) {
@@ -1884,7 +1948,7 @@ export default async function (input, ctx = {}) {
         let sawPlatformError = false;
         for (const outcome of settled) {
           if (outcome.status === 'fulfilled') {
-            const st = String(outcome.value);
+            const st = `http_${outcome.value}`;
             httpStatusCounts[st] = (httpStatusCounts[st] ?? 0) + 1;
             if (outcome.value >= 200 && outcome.value < 300) succeeded++;
           } else {
@@ -1917,6 +1981,220 @@ export default async function (input, ctx = {}) {
       };
     }
     throw new Error('Unknown fetch-probe action');
+  }
+
+  if (input.kind === 'tasks-deployed') {
+    const action = input.action;
+    if (action === 'kv-get') {
+      if (!sdk.kv) throw new Error('sdk.kv is not available in this runtime');
+      const prefix = assertProbePrefix(input.prefix);
+      if (!Array.isArray(input.keys) || input.keys.length === 0 || input.keys.length > 100) {
+        throw new Error('keys must be an array of 1 to 100 suffixes');
+      }
+      const fullKeys = input.keys.map((suffix) => {
+        if (typeof suffix !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(suffix)) {
+          throw new Error('Invalid probe key suffix');
+        }
+        return `${prefix}${suffix}`;
+      });
+      const consistent = input.consistent !== false;
+      try {
+        let values;
+        if (fullKeys.length === 1) {
+          const single = consistent
+            ? await sdk.kv.get(fullKeys[0], { consistent: true })
+            : await sdk.kv.get(fullKeys[0]);
+          values = [single];
+        } else {
+          values = consistent
+            ? await sdk.kv.getMany(fullKeys, { consistent: true })
+            : await sdk.kv.getMany(fullKeys);
+        }
+        return {
+          startedAt,
+          kind: 'tasks-deployed',
+          action,
+          values: toJsonSafe(Array.isArray(values) ? values : []),
+          rateLimited: false,
+          retryAfter: null,
+          ok: true,
+          error: null,
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'tasks-deployed',
+          action,
+          values: [],
+          rateLimited: error?.type === 'RATE_LIMITED',
+          retryAfter: toJsonSafe(error?.parameters?.retry_after ?? null) ?? null,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+
+    if (!sdk.tasks) throw new Error('sdk.tasks is not available in this runtime');
+    const taskName = input.taskName ?? 'probeWorker';
+    if (taskName !== 'probeWorker') {
+      throw new Error('tasks-deployed probes may only enqueue probeWorker');
+    }
+
+    if (action === 'enqueue-one') {
+      const payload = input.payload ?? { noop: true };
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw new Error('payload must be a plain JSON object');
+      }
+      if (payload.prefix !== undefined) assertProbePrefix(payload.prefix);
+      let opts;
+      if (input.delay !== undefined) {
+        opts = { delay: integer(input.delay, 0, 1_000_000) };
+      } else if (input.at !== undefined) {
+        opts = { at: integer(input.at, 0, 1e15) };
+      }
+      try {
+        if (opts !== undefined) await sdk.tasks.enqueue(taskName, payload, opts);
+        else await sdk.tasks.enqueue(taskName, payload);
+        return {
+          startedAt,
+          endedAt: Date.now(),
+          kind: 'tasks-deployed',
+          action,
+          taskName,
+          ok: true,
+          error: null,
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          endedAt: Date.now(),
+          kind: 'tasks-deployed',
+          action,
+          taskName,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+
+    if (action === 'enqueue-payload-size') {
+      const jsonBytes = integer(input.jsonBytes, 24, 2_097_152);
+      const overhead = utf8ByteLength(JSON.stringify({ noop: true, d: '' }));
+      const payload = { noop: true, d: 'a'.repeat(Math.max(0, jsonBytes - overhead)) };
+      const actualJsonBytes = utf8ByteLength(JSON.stringify(payload));
+      try {
+        await sdk.tasks.enqueue(taskName, payload);
+        return {
+          startedAt,
+          kind: 'tasks-deployed',
+          action,
+          taskName,
+          jsonBytes,
+          actualJsonBytes,
+          ok: true,
+          error: null,
+        };
+      } catch (error) {
+        return {
+          startedAt,
+          kind: 'tasks-deployed',
+          action,
+          taskName,
+          jsonBytes,
+          actualJsonBytes,
+          ok: false,
+          error: serializeSdkError(error),
+        };
+      }
+    }
+
+    if (action === 'enqueue-burst') {
+      const count = integer(input.count ?? 15, 1, 25);
+      const mode = input.mode ?? 'sequential';
+      if (!['sequential', 'parallel'].includes(mode)) throw new Error('Unknown enqueue-burst mode');
+      const opts = input.delay !== undefined ? { delay: integer(input.delay, 0, 86_400) } : undefined;
+      const concurrencyBatch = input.concurrencyBatch ?? null;
+      const buildPayload = (i) => {
+        if (concurrencyBatch) {
+          const prefix = assertProbePrefix(concurrencyBatch.prefix);
+          const slotStart = integer(concurrencyBatch.slotStart ?? 0, 0, 100);
+          const slot = slotStart + i;
+          return {
+            action: 'concurrency-slot',
+            prefix,
+            resultKey: `conc_${slot}`,
+            slot,
+            targetMs: integer(concurrencyBatch.targetMs ?? 1_500, 100, 10_000),
+          };
+        }
+        return { noop: true, seq: (input.seqStart ?? 0) + i };
+      };
+
+      if (mode === 'sequential') {
+        let succeeded = 0;
+        let firstFailedAt = null;
+        let firstError = null;
+        for (let i = 0; i < count; i++) {
+          try {
+            const payload = buildPayload(i);
+            if (opts !== undefined) await sdk.tasks.enqueue(taskName, payload, opts);
+            else await sdk.tasks.enqueue(taskName, payload);
+            succeeded++;
+          } catch (error) {
+            firstFailedAt = i + 1;
+            firstError = serializeSdkError(error);
+            break;
+          }
+        }
+        return {
+          startedAt,
+          endedAt: Date.now(),
+          kind: 'tasks-deployed',
+          action,
+          taskName,
+          mode,
+          requested: count,
+          succeeded,
+          firstFailedAt,
+          ok: firstError === null,
+          error: firstError,
+        };
+      }
+
+      const settled = await Promise.allSettled(
+        Array.from({ length: count }, (_, i) => {
+          const payload = buildPayload(i);
+          return opts !== undefined
+            ? sdk.tasks.enqueue(taskName, payload, opts)
+            : sdk.tasks.enqueue(taskName, payload);
+        }),
+      );
+      let succeeded = 0;
+      let failed = 0;
+      let firstError = null;
+      for (const outcome of settled) {
+        if (outcome.status === 'fulfilled') succeeded++;
+        else {
+          failed++;
+          if (!firstError) firstError = serializeSdkError(outcome.reason);
+        }
+      }
+      return {
+        startedAt,
+        endedAt: Date.now(),
+        kind: 'tasks-deployed',
+        action,
+        taskName,
+        mode,
+        requested: count,
+        succeeded,
+        failed,
+        ok: failed === 0,
+        error: firstError,
+      };
+    }
+
+    throw new Error('Unknown tasks-deployed action');
   }
 
   throw new Error('Unknown probe kind');

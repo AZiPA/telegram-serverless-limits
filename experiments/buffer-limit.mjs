@@ -37,6 +37,18 @@ function allocationFailure(result) {
     messages.some(message => message.startsWith('binary:allocate '));
 }
 
+function isCpuTimerFailure(res) {
+  if (!res || (res.ok && res.value?.ok !== false)) return false;
+  return /CPU timer exceeded/i.test(`${res.error ?? ''} ${res.value?.error?.message ?? ''}`);
+}
+
+function isMemoryFailure(res) {
+  if (!res || (res.ok && res.value?.ok !== false)) return false;
+  if (isCpuTimerFailure(res)) return false;
+  const text = `${res.error ?? ''} ${res.value?.error?.name ?? ''} ${res.value?.error?.message ?? ''}`;
+  return /Memory limit exceeded|RangeError|out of memory|OOM|could not allocate|allocation|memory/i.test(text);
+}
+
 function summarizeFailure(res) {
   if (!res) return null;
   if (res.ok && res.value?.error) return res.value.error;
@@ -77,6 +89,7 @@ export async function discoverBuffers({
       bytes: input.bytes ?? (input.pages ? input.pages * WASM_PAGE_BYTES : undefined),
       pages: input.pages,
       touch: input.touch,
+      strideBytes: input.strideBytes,
       mode: input.mode,
       runtime: opts.runtime ?? 'sdk',
       ok: Boolean(res.ok && (res.value?.ok !== false)),
@@ -235,20 +248,166 @@ export async function discoverBuffers({
       }
     }
 
+    async function probeWasmPhysicalCommit(maxPages) {
+      const strideBytes = 4096;
+      const commitBrackets = [1024, 2048, 3072, 4096, 8192, 16384, 32768, 65536].filter(p => p <= maxPages);
+      if (commitBrackets.length === 0 || commitBrackets[commitBrackets.length - 1] < maxPages) {
+        commitBrackets.push(maxPages);
+      }
+      let cLow = 0;
+      let cHigh = null;
+      let cError = null;
+      let stoppedByCpuTimer = false;
+      let memoryFailure = false;
+      let lastCommitPass = null;
+      const commitRuns = [];
+
+      for (const pages of commitBrackets) {
+        const res = await recordRun({
+          kind: 'wasm-memory',
+          pages,
+          mode: 'initial',
+          touch: 'pages',
+          strideBytes,
+        });
+        const pass = Boolean(res.ok && res.value?.ok);
+        const cpuFail = !pass && isCpuTimerFailure(res);
+        const memFail = !pass && isMemoryFailure(res);
+        commitRuns.push({
+          pages,
+          bytes: pages * WASM_PAGE_BYTES,
+          ok: pass,
+          cpuTimerExceeded: cpuFail,
+          memoryFailure: memFail,
+          verifiedPages: res.value?.verifiedPages ?? 0,
+          serverMs: res.serverMs ?? null,
+          error: summarizeFailure(res),
+        });
+        if (pass) {
+          cLow = pages;
+          lastCommitPass = res;
+        } else {
+          cHigh = pages;
+          cError = summarizeFailure(res);
+          stoppedByCpuTimer = cpuFail;
+          memoryFailure = memFail;
+          break;
+        }
+      }
+
+      // If even the first bracket failed due to memory, descend to bracket a passing lower bound.
+      if (cLow === 0 && cHigh !== null && memoryFailure && !stoppedByCpuTimer) {
+        for (const pages of [512, 256, 64, 16, 1]) {
+          if (pages >= cHigh) continue;
+          const res = await recordRun({
+            kind: 'wasm-memory',
+            pages,
+            mode: 'initial',
+            touch: 'pages',
+            strideBytes,
+          });
+          const pass = Boolean(res.ok && res.value?.ok);
+          const cpuFail = !pass && isCpuTimerFailure(res);
+          const memFail = !pass && isMemoryFailure(res);
+          commitRuns.push({
+            pages,
+            bytes: pages * WASM_PAGE_BYTES,
+            ok: pass,
+            cpuTimerExceeded: cpuFail,
+            memoryFailure: memFail,
+            verifiedPages: res.value?.verifiedPages ?? 0,
+            serverMs: res.serverMs ?? null,
+            error: summarizeFailure(res),
+          });
+          if (pass) {
+            cLow = pages;
+            lastCommitPass = res;
+            break;
+          }
+          cHigh = pages;
+          cError = summarizeFailure(res);
+          if (cpuFail) {
+            stoppedByCpuTimer = true;
+            memoryFailure = false;
+            break;
+          }
+          memoryFailure = memFail;
+          if (!memFail) break;
+        }
+      }
+
+      // Binary search to 1-page (64 KiB) granularity on confirmed memory failure (skip if CPU timer stopped us).
+      if (cLow > 0 && cHigh !== null && memoryFailure && !stoppedByCpuTimer) {
+        while (cHigh - cLow > 1) {
+          const mid = cLow + Math.floor((cHigh - cLow) / 2);
+          const res = await recordRun({
+            kind: 'wasm-memory',
+            pages: mid,
+            mode: 'initial',
+            touch: 'pages',
+            strideBytes,
+          });
+          if (res.ok && res.value?.ok) {
+            cLow = mid;
+            lastCommitPass = res;
+          } else if (isCpuTimerFailure(res)) {
+            stoppedByCpuTimer = true;
+            memoryFailure = false;
+            cHigh = mid;
+            cError = summarizeFailure(res);
+            break;
+          } else if (isMemoryFailure(res)) {
+            cHigh = mid;
+            cError = summarizeFailure(res);
+          } else {
+            memoryFailure = false;
+            cHigh = mid;
+            cError = summarizeFailure(res);
+            break;
+          }
+        }
+      }
+
+      return {
+        strideBytes,
+        largestPassingPages: cLow > 0 ? cLow : null,
+        largestPassingBytes: cLow > 0 ? cLow * WASM_PAGE_BYTES : null,
+        smallestFailingPages: cHigh,
+        smallestFailingBytes: cHigh !== null ? cHigh * WASM_PAGE_BYTES : null,
+        limitConfirmed: Boolean(cHigh !== null && memoryFailure && !stoppedByCpuTimer),
+        stoppedByCpuTimer,
+        failureClass: stoppedByCpuTimer
+          ? 'cpu_timer_exceeded'
+          : (memoryFailure ? 'memory_limit' : (cHigh !== null ? 'other_error' : null)),
+        lastPassingServerMs: lastCommitPass?.serverMs ?? null,
+        error: cError,
+        runs: commitRuns,
+      };
+    }
+
+    const physicalCommit = (available && lowPages > 0)
+      ? await probeWasmPhysicalCommit(lowPages)
+      : null;
+
     let fillAtLow = null;
     let fillAtHigh = null;
     let growAtLow = null;
     let growAtHigh = null;
     if (available && lowPages > 0) {
-      const fl = await recordRun({ kind: 'wasm-memory', pages: lowPages, mode: 'initial', touch: 'fill' });
-      fillAtLow = {
-        pages: lowPages,
-        bytes: lowPages * WASM_PAGE_BYTES,
-        ok: Boolean(fl.ok && fl.value?.ok),
-        verifiedPages: fl.value?.verifiedPages ?? 0,
-        serverMs: fl.serverMs ?? null,
-        error: summarizeFailure(fl),
-      };
+      const fillLowPages = physicalCommit
+        ? (physicalCommit.largestPassingPages !== null ? Math.min(physicalCommit.largestPassingPages, 4096) : null)
+        : Math.min(lowPages, 4096);
+      if (fillLowPages !== null && fillLowPages > 0) {
+        const fl = await recordRun({ kind: 'wasm-memory', pages: fillLowPages, mode: 'initial', touch: 'fill' });
+        fillAtLow = {
+          pages: fillLowPages,
+          bytes: fillLowPages * WASM_PAGE_BYTES,
+          ok: Boolean(fl.ok && fl.value?.ok),
+          verifiedPages: fl.value?.verifiedPages ?? 0,
+          serverMs: fl.serverMs ?? null,
+          error: summarizeFailure(fl),
+        };
+      }
       const gl = await recordRun({ kind: 'wasm-memory', pages: lowPages, mode: 'grow', touch: 'edges' });
       growAtLow = {
         pages: lowPages,
@@ -258,15 +417,21 @@ export async function discoverBuffers({
         error: summarizeFailure(gl),
       };
     }
-    if (available && highPages !== null) {
-      const fh = await recordRun({ kind: 'wasm-memory', pages: highPages, mode: 'initial', touch: 'fill' });
+    const fillHighPages = physicalCommit?.limitConfirmed
+      ? physicalCommit.smallestFailingPages
+      : highPages;
+    if (available && fillHighPages !== null && fillHighPages <= 4096) {
+      const fh = await recordRun({ kind: 'wasm-memory', pages: fillHighPages, mode: 'initial', touch: 'fill' });
       fillAtHigh = {
-        pages: highPages,
-        bytes: highPages * WASM_PAGE_BYTES,
+        pages: fillHighPages,
+        bytes: fillHighPages * WASM_PAGE_BYTES,
         ok: Boolean(fh.ok && fh.value?.ok),
+        verifiedPages: fh.value?.verifiedPages ?? 0,
         serverMs: fh.serverMs ?? null,
         error: summarizeFailure(fh),
       };
+    }
+    if (available && highPages !== null) {
       const gh = await recordRun({ kind: 'wasm-memory', pages: highPages, mode: 'grow', touch: 'edges' });
       growAtHigh = {
         pages: highPages,
@@ -286,6 +451,7 @@ export async function discoverBuffers({
       smallestFailingBytes: highPages !== null ? highPages * WASM_PAGE_BYTES : null,
       limitConfirmed: highPages !== null,
       error: highError,
+      physicalCommit,
       fillAtLow,
       fillAtHigh,
       growAtLow,
